@@ -53,3 +53,96 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Reason:** the project conventions list hadolint, yamllint and helm lint for `make lint`, but there is nothing for them to check yet. Recording the gap keeps it explicit.
 - **Consequence:** T-13 and T-26 must extend `make lint` and CI.
 - **Alternatives:** add all linters now as no-ops; add zizmor for workflow security (possible follow-up).
+
+## 2026-12-16 | T-01 | Packages beyond the spec's layout
+
+- **Decision:** add seven packages under `internal/` that the spec's repository layout does not list: `gateway` (composition root), `config` (T-03), `mcp` (T-02), `pipeline` (T-04), `identity` (stage 1), `ratelimit` (FR-07) and `state` (memory and Redis stores). Responsibilities and import rules are in `docs/ARCHITECTURE.md`.
+- **Reason:** every spec stage must map to one named package, and stage 1 (authentication) and the rate limiter have no home in the layout. `config` and `mcp` are already named in the project's task plan. Separating `pipeline` from `proxy` lets stage packages depend on the decision model without importing transports, which keeps the build free of cycles.
+- **Alternatives:** put authentication in `proxy` and rate limits in `policy` (mixes transport and decision logic; `policy` would no longer be a pure decision function); one large `internal/gateway` package (no isolation between tasks).
+
+## 2026-12-16 | T-01 | Rate limiting runs first in stage 3
+
+- **Decision:** the rate limiter is an interceptor at stage 3, registered before the policy interceptor. It denies calls over a hard cap and fills `CallContext.Rate` for policy input.
+- **Reason:** the spec lists "request rate" as a policy input but has no separate rate-limit stage. This keeps the spec's seven stages unchanged.
+- **Alternatives:** an eighth stage (changes the spec's sequence); rate limits only inside Rego (no hard cap without a policy bundle, which the MVP does not have).
+
+## 2026-12-16 | T-01 | Policy at stage 3 sees only risk known before the argument scan
+
+- **Decision:** in the spec's order, policy (stage 3) runs before the argument detectors (stage 4). At stage 3, `input.risk` holds scores from the tool-definition scan, and `input.session.flags` holds flags from earlier results, loaded by the `detect.session` interceptor that runs in stage 3 just before policy; stage-4 detectors apply their configured action directly.
+- **Reason:** follows the spec's evaluation order exactly.
+- **Open question for T-15:** whether stage-4 findings should trigger a second policy evaluation, so Rego can decide on argument risk too.
+- **Alternatives:** run argument detectors before policy (changes the spec's order and scans calls that policy would deny anyway).
+
+## 2026-12-16 | T-01 | Shadow mode never bypasses authentication
+
+- **Decision:** in `mode: shadow`, stages 2 to 6 are evaluated and logged as `would_deny` without blocking, but stage 1 (authentication), transport validation (size limit, malformed JSON-RPC), method routing, the pre-forward audit check, upstream errors, a cancelled request and recorder errors are always enforced; an upstream error or a cancellation reaches the agent as a JSON-RPC error, never as an empty result.
+- **Reason:** the spec says shadow mode blocks nothing, but an unauthenticated call has no identity to evaluate or audit, and shadow mode must not open the gateway to anonymous traffic. This is the more secure reading of FR-15.
+- **Alternatives:** shadow mode for every stage (turns a rollout setting into an authentication bypass).
+
+## 2026-12-16 | T-01 | Fail-open switch has a reason and an expiry
+
+- **Decision:** the fail-open setting is `fail_open: { enabled, reason, until }`, with `until` at most 7 days after startup. It turns only errors at stages 2, 3, 4 and 6 that mark an unavailable dependency into `allow`. It never applies to failures caused by the call's content or by policy logic (returned as `deny` decisions, see the next entry), to authentication (stage 1), approval (stage 5), the primary audit sink or any recorder, transport validation and method routing, panics, cancelled requests, upstream errors, or explicit `deny` and `require_approval` decisions. The single authoritative list is ADR-004, `Run` step 7. Detectors get a `required` flag (default `true`). Details in ADR-003.
+- **Reason:** the spec asks for an explicit, logged fail-open setting with alerting; an expiry prevents it from being left on after an incident. Excluding stage 5 keeps FR-10 intact (an unreachable approval channel denies like a timeout); excluding panics stops crafted input that crashes a detector from switching that detector off.
+- **Alternatives:** a plain boolean; fail-open for every stage error and panic (lets an approval outage or a crash bypass the check).
+
+## 2026-12-16 | T-01 | Interceptor errors mean an unavailable dependency
+
+- **Decision:** an interceptor returns an error only when a dependency it needs is unavailable (sidecar, Redis or approval channel unreachable or timed out; policy bundle, rule pack or pin file not loaded), and that error wraps `pipeline.ErrUnavailable`. Failures caused by the call's content or by policy logic (a Rego evaluation or conflict error, an undefined or unknown decision, a payload the normaliser or a detector cannot process, a schema mismatch, an oversized value) are returned as `deny` with a rule ID such as `policy.eval_error` or `detect.unprocessable`. Only errors that wrap `ErrUnavailable` can be let through by fail-open; any other error denies. ADR-004, `Run` steps 5 and 7, is authoritative.
+- **Reason:** fail-open exists for outages. If content failures were errors, a crafted payload (or a tool definition that raises the injection score until the example policy's `decision` conflicts) could switch off the check that inspects it whenever fail-open is on. Making unavailability the marked case means an unclassified failure fails closed.
+- **Alternatives:** a written rule with no marker (a plain error from a content failure would still become `allow`); a marker for content failures instead (an interceptor that forgets it would fail open).
+
+## 2026-12-16 | T-01 | MCP methods other than tools are denied by default
+
+- **Decision:** the pipeline, not each stage, routes by method (ADR-004, `Run` step 15). `initialize`, `ping` and the lifecycle notifications pass through authentication and audit; `tools/list` and `tools/call` go through the full pipeline; `resources/*`, `prompts/*`, `completion/*`, server-to-client requests (sampling, elicitation, roots) and unknown methods are denied, and the gateway does not advertise capabilities it does not inspect.
+- **Reason:** fail closed. Resource and prompt content can carry injection just like tool results, and the spec defines inspection only for tools.
+- **Open question for T-02 and T-05:** which clients need `resources/*` or `prompts/*`; if needed, add them through the same result scanner in a later task.
+- **Alternatives:** relay uninspected methods (a bypass for indirect injection).
+
+## 2026-12-16 | T-01 | One audit hash chain per gateway process
+
+- **Decision:** each gateway process keeps its own hash chain, and every event carries a `chain_id` (for example the pod name and start time) next to `prev_hash`. `audit verify` checks each chain separately.
+- **Reason:** with more than one replica, a single global chain would need a shared lock on every call. The spec's audit event has `prev_hash` but does not say how replicas share a chain.
+- **Alternatives:** a global chain in Redis (adds a round trip and a cross-replica lock to every call).
+
+## 2026-12-16 | T-01 | Signature detection also runs on arguments (spec over task plan)
+
+- **Decision:** the signature detector (detection layer 2) runs on tool arguments at stage 4 as well as on results and tool descriptions.
+- **Reason:** the spec's detection table says layers 1 to 3 run on "Args + results" (shell metacharacters and path traversal are argument attacks). The task plan's T-10 mentions only results and descriptions. The spec wins.
+- **Alternatives:** results only, as in the task plan.
+
+## 2026-12-16 | T-01 | Behavioural detection (layer 7) has no task yet
+
+- **Decision:** the architecture places behavioural session rules (detection layer 7, for example "secret returned, then external send within 5 minutes") in `internal/detect`, reading and writing session flags through `internal/state`. The project's task plan has no task that builds it yet; adding one after T-18 is tracked as a follow-up.
+- **Reason:** the spec requires the layer and the "lethal trifecta" rule; the task plan omits it.
+- **Alternatives:** leave it implicit (risk that v1.0 ships without it).
+
+## 2026-12-16 | T-01 | A policy `redact` is an obligation for the scanners
+
+- **Decision:** when policy returns `redact`, the call is allowed and the scanners at stages 4 and 6 mask every finding at or above its threshold, whatever its configured action (a `deny` action still denies). The policy interceptor returns `pipeline.RedactFindings`, a redact decision without replacement content that is valid only at stage 3.
+- **Reason:** the spec gives policy four outcomes, including `redact` (allow with masked content), but a Rego decision cannot carry a masked payload. Without this rule every policy `redact` would be a stage bug and deny.
+- **Alternatives:** let Rego return the masked payload (moves detection into policy and duplicates the detectors); treat policy `redact` as `deny` (loses a spec outcome).
+
+## 2026-12-16 | T-01 | The audit sink is checked before forwarding
+
+- **Decision:** the primary audit sink is a `PrimaryRecorder` with a `Ready` check that the pipeline calls before forwarding; not ready means deny with `audit.unavailable`. Recorders run with `context.WithoutCancel` and a 2 s timeout, the audit recorder first, and receive the outcome by value. A recorder error denies in every mode, including shadow and fail-open.
+- **Reason:** FR-04 requires an event for every call. A check only after forwarding would let the side effect happen unaudited, and a client disconnect would cancel the audit write.
+- **Known limit:** a write that fails after forwarding withholds the result but cannot undo the side effect; it is logged with the trace ID and counted.
+- **Alternatives:** an intent record before every forward (doubles audit writes on the hot path; can be added by a later ADR if required).
+
+## 2026-12-16 | T-01 | Latency budget allocation and the throughput payload mix
+
+- **Decision:** the 10 ms p95 SLO covers the rule-based path (everything except the PII and ML sidecars). The scanners get a combined 4 ms on a 64 KiB result and 1 ms on 4 KiB of arguments, tighter than the sum of the spec's per-layer maxima (5 ms); session-flag lookup has its own line. Interpretation (the spec gives no payload size): the 1,000 calls per second per vCPU target applies to a realistic payload mix in which most results are small; this is a reading of the spec, not a change to the SLO. T-29 defines the mix and also reports throughput with 64 KiB results only. A shortfall is a throughput finding: it is reported in `BENCHMARKS.md` with its follow-up (optimisation, or an explicit SLO change decided by the project owner); the latency budget is not revised to cover it.
+- **Reason:** the per-layer maxima and the other stages together exceed 10 ms, and 1,000 calls per second leaves about 1 ms of CPU per call on average, which a 64 KiB scan on every call cannot meet. The spec states the throughput target without a payload size.
+- **Alternatives:** budget each layer at the spec's maximum (exceeds the SLO); state throughput for 64 KiB results (about 200 to 250 calls per second per vCPU, far below the target).
+
+## 2026-12-16 | T-01 | Upstream errors are a separate outcome
+
+- **Decision:** a failed forward is blocked (`upstream.unavailable` or `upstream.error`), but the audit event and metrics record it as `outcome: upstream_error`, not as a policy deny. The agent receives the server's JSON-RPC error code with a gateway-written message. The Forwarder in `internal/proxy` has a circuit breaker per upstream (T-05, T-06).
+- **Reason:** counting outages as policy blocks would distort dashboards and trigger the "repeated denies" detection rule; the server's error text is untrusted input. The spec's denial-of-service controls include circuit breakers.
+- **Alternatives:** relay the upstream error unchanged (an injection channel); report it as an ordinary deny.
+
+## 2026-12-16 | T-01 | The policy input has no `mode` field
+
+- **Decision:** the Rego input document does not include the enforcement mode, and the gateway queries `data.agentgate.tools.decision` by default (configurable as `policy.query`).
+- **Reason:** a bundle that branched on the mode would make shadow results differ from what enforcement does, defeating FR-15. The query path matches the spec's example policy (`package agentgate.tools`).
+- **Alternatives:** pass the mode and forbid branching on it by convention (unenforceable).
