@@ -1,0 +1,9 @@
+title = "AgentGate gitleaks config"
+
+[extend]
+useDefault = true
+
+# List each fake test secret exactly. Do not allowlist whole paths.
+[[allowlists]]
+description = "Obviously fake secrets used in tests and docs"
+regexes = ['''^AKIAEXAMPLEEXAMPLE00$''']
