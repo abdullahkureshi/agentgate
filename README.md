@@ -19,6 +19,8 @@ make                               # lists the available targets
 ## Design and plan
 
 - [docs/SPEC.md](docs/SPEC.md): product and engineering specification, including the delivery roadmap. A public roadmap will follow.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components, trust boundaries, decision sequence and package map.
+- [docs/adr/](docs/adr/README.md): Architecture Decision Records.
 - [docs/DECISIONS.md](docs/DECISIONS.md): small design decisions.
 - [CHANGELOG.md](CHANGELOG.md): changes not yet released.
 
