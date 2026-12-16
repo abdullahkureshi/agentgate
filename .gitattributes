@@ -1,0 +1,2 @@
+# LF everywhere, so gofmt gives the same result on Windows and Linux.
+* text=auto eol=lf
