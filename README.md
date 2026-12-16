@@ -2,7 +2,7 @@
 
 An open-source, self-hosted security gateway that sits between AI agents and MCP servers and enforces policy on every tool call.
 
-> **Pre-alpha, work in progress. Not ready for use.** The gateway does not proxy or enforce anything yet. Today the repository holds only the project skeleton, the CI workflow and a binary that prints its version. There are no releases.
+> **Pre-alpha, work in progress. Not ready for use.** The gateway does not proxy or enforce anything yet. Today the repository holds the project skeleton, the CI workflow and a binary that prints its version and validates a configuration file. There are no releases.
 
 ## What exists today
 
@@ -10,11 +10,12 @@ Requirements: Go 1.26 or newer. `make test` uses the race detector, so it also n
 
 ```bash
 go run ./cmd/agentgate --version   # prints "agentgate dev"
+go run ./cmd/agentgate config validate examples/gateway.yaml   # prints OK or every problem
 make lint test                     # golangci-lint (with gofmt), actionlint, go test -race
 make                               # lists the available targets
 ```
 
-`agentgate` without `--version`, or with any extra argument, prints usage and exits with code 2.
+`agentgate` without `--version`, or with any extra argument, prints usage and exits with code 2. `agentgate config validate` exits with code 2 for an invalid file; the fields and defaults are described in [docs/configuration.md](docs/configuration.md).
 
 ## Design and plan
 

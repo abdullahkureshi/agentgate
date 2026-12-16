@@ -19,4 +19,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Configuration loading in `internal/config`: reads `gateway.yaml` (at most 1 MiB), validates it against `schemas/gateway.schema.json` (JSON Schema draft 2020-12) and cross-field rules, applies defaults (`mode: enforce`) and reports every problem with its field path, for example `upstreams[1].url: required when transport is http`. Unknown keys are errors (T-03).
 - Secret fields (`upstreams[].token`, `approvals.webhook_url`, `approvals.signing_secret`) take only a `${ENV_NAME}` reference that is read from the environment; inline secrets, unset variables, `${...}` in other fields and credentials in URLs are rejected, and error messages never contain a secret value (T-03).
 - `fail_open` switch from ADR-003: requires a reason and an `until` at most 7 days after startup (T-03).
+- `agentgate config validate <file>` prints `OK` or every problem and exits 2 for an invalid file (T-03).
 - `examples/gateway.yaml` (the example from the specification) and the configuration reference `docs/configuration.md` (T-03).
