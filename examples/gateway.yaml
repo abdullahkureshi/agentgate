@@ -1,0 +1,28 @@
+# Example gateway configuration, as in docs/SPEC.md ("Gateway configuration").
+# Field reference and defaults: docs/configuration.md.
+# Check it with: agentgate config validate examples/gateway.yaml
+listen: 0.0.0.0:8443
+mode: enforce            # enforce | shadow
+upstreams:
+  - name: github
+    transport: http
+    url: http://github-mcp.mcp.svc:8080/mcp
+    pin_file: pins/github.lock.json
+  - name: filesystem
+    transport: stdio
+    command: ["mcp-server-filesystem", "/workspace"]
+policy:
+  bundle: git+https://github.com/acme/agent-policies.git//bundle
+  reload_seconds: 30
+detectors:
+  secrets: { enabled: true, action: redact }
+  pii: { enabled: true, entities: [EMAIL, IBAN, PHONE], action: redact }
+  injection: { enabled: true, threshold: 0.8, action: deny }
+limits:
+  default: { calls_per_minute: 60, daily_budget_eur: 5 }
+approvals:
+  channel: slack
+  timeout_seconds: 300
+  on_timeout: deny
+audit:
+  sinks: [stdout, otlp, syslog]

@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"strconv"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// MaxFileSize is the largest configuration file Load reads (1 MiB).
+const MaxFileSize = 1 << 20
+
+// loader holds the dependencies of Load so tests can replace them.
+type loader struct {
+	now       func() time.Time
+	lookupEnv func(string) (string, bool)
+	maxSize   int64
+}
+
+func defaultLoader() loader {
+	return loader{now: time.Now, lookupEnv: os.LookupEnv, maxSize: MaxFileSize}
+}
+
+// Load reads, validates and returns the configuration in the file at path.
+// Defaults are applied and secret references are expanded from the
+// environment. Any problem is an error: a *ValidationError when the content
+// is invalid (it lists every problem with its field path), or a plain error
+// when the file cannot be read.
+func Load(path string) (*Config, error) {
+	return defaultLoader().load(path)
+}
+
+func (l loader) load(path string) (*Config, error) {
+	data, err := l.readFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return l.parse(path, data)
+}
+
+// readFile reads at most l.maxSize bytes and fails on larger files.
+func (l loader) readFile(path string) ([]byte, error) {
+	f, err := os.Open(path) // #nosec G304 -- the operator chooses the config path.
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, l.maxSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("config: read %s: %w", path, err)
+	}
+	if int64(len(data)) > l.maxSize {
+		return nil, fmt.Errorf("config: %s is larger than the limit of %d bytes", path, l.maxSize)
+	}
+	return data, nil
+}
+
+// parse validates data in passes: YAML syntax, then the JSON Schema and the
+// placement of ${...} references, then strict decoding, defaults, secret
+// expansion and the cross-field checks.
+func (l loader) parse(file string, data []byte) (*Config, error) {
+	doc, err := decodeYAML(data)
+	if err != nil {
+		return nil, &ValidationError{File: file, Problems: []FieldError{{Reason: err.Error()}}}
+	}
+
+	var errs errorList
+	tree := errs.toJSONValue(doc, nil)
+	if len(errs) == 0 {
+		errs.addAll(validateSchema(tree))
+		checkEnvReferences(tree, nil, &errs)
+	}
+	if len(errs) > 0 {
+		return nil, errs.asError(file)
+	}
+
+	cfg, err := decodeStrict(tree)
+	if err != nil {
+		errs.add(nil, err.Error())
+		return nil, errs.asError(file)
+	}
+	applyDefaults(cfg)
+	l.expandSecrets(cfg, &errs)
+	validateSemantics(cfg, l.now(), &errs)
+	if len(errs) > 0 {
+		return nil, errs.asError(file)
+	}
+	return cfg, nil
+}
+
+// decodeYAML parses exactly one YAML document.
+func decodeYAML(data []byte) (*yaml.Node, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, errors.New("the file is empty")
+		}
+		return nil, fmt.Errorf("invalid YAML: %w", err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("the file must contain exactly one YAML document")
+	}
+	if len(doc.Content) == 0 {
+		return nil, errors.New("the file is empty")
+	}
+	return doc.Content[0], nil
+}
+
+// toJSONValue converts a YAML node into the value encoding/json would
+// produce (map[string]any, []any, string, json.Number, bool, nil). Anchors,
+// aliases, merge keys, non-string keys and duplicate keys are rejected.
+// Problems are added to errs.
+func (errs *errorList) toJSONValue(n *yaml.Node, path []string) any {
+	if n.Anchor != "" {
+		errs.add(path, "YAML anchors and aliases are not supported")
+		return nil
+	}
+	switch n.Kind {
+	case yaml.MappingNode:
+		obj := make(map[string]any, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
+				if k.Tag == "!!merge" {
+					errs.add(path, "YAML merge keys (<<) are not supported")
+				} else {
+					errs.add(path, "mapping keys must be strings")
+				}
+				continue
+			}
+			if _, dup := obj[k.Value]; dup {
+				errs.add(append(path, k.Value), "duplicate key")
+				continue
+			}
+			obj[k.Value] = errs.toJSONValue(v, append(path, k.Value))
+		}
+		return obj
+	case yaml.SequenceNode:
+		arr := make([]any, 0, len(n.Content))
+		for i, item := range n.Content {
+			arr = append(arr, errs.toJSONValue(item, append(path, strconv.Itoa(i))))
+		}
+		return arr
+	case yaml.ScalarNode:
+		return errs.scalar(n, path)
+	default: // yaml.AliasNode; documents are unwrapped by decodeYAML.
+		errs.add(path, "YAML anchors and aliases are not supported")
+		return nil
+	}
+}
+
+func (errs *errorList) scalar(n *yaml.Node, path []string) any {
+	switch n.Tag {
+	case "!!str", "!!timestamp":
+		return n.Value
+	case "!!null":
+		return nil
+	case "!!bool":
+		var b bool
+		if err := n.Decode(&b); err != nil {
+			errs.add(path, "invalid boolean")
+			return nil
+		}
+		return b
+	case "!!int":
+		var i int64
+		if err := n.Decode(&i); err != nil {
+			errs.add(path, "integer out of range")
+			return nil
+		}
+		return json.Number(strconv.FormatInt(i, 10))
+	case "!!float":
+		var f float64
+		if err := n.Decode(&f); err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			errs.add(path, "must be a finite number")
+			return nil
+		}
+		return json.Number(strconv.FormatFloat(f, 'g', -1, 64))
+	default:
+		errs.add(path, "unsupported YAML tag "+n.Tag)
+		return nil
+	}
+}
+
+// decodeStrict decodes the validated tree into a Config that already holds
+// the defaults. Unknown keys are errors (the schema rejects them first).
+func decodeStrict(tree any) (*Config, error) {
+	raw, err := json.Marshal(tree)
+	if err != nil {
+		return nil, fmt.Errorf("cannot decode configuration: %w", err)
+	}
+	cfg := defaults()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			return nil, fmt.Errorf("%s: must be %s", typeErr.Field, typeErr.Type)
+		}
+		return nil, fmt.Errorf("cannot decode configuration: %w", err)
+	}
+	return &cfg, nil
+}
+
+// expandSecrets replaces every secret reference with the value of its
+// environment variable. Error messages name the variable, never a value.
+func (l loader) expandSecrets(c *Config, errs *errorList) {
+	for i := range c.Upstreams {
+		l.expand(&c.Upstreams[i].Token, []string{"upstreams", strconv.Itoa(i), "token"}, errs)
+	}
+	if c.Approvals != nil {
+		l.expand(&c.Approvals.WebhookURL, []string{"approvals", "webhook_url"}, errs)
+		l.expand(&c.Approvals.SigningSecret, []string{"approvals", "signing_secret"}, errs)
+	}
+}
+
+func (l loader) expand(s *Secret, path []string, errs *errorList) {
+	if !s.IsSet() {
+		return
+	}
+	v, ok := l.lookupEnv(s.env)
+	switch {
+	case !ok:
+		errs.add(path, fmt.Sprintf("environment variable %s is not set", s.env))
+	case v == "":
+		errs.add(path, fmt.Sprintf("environment variable %s is empty", s.env))
+	default:
+		s.value = v
+	}
+}

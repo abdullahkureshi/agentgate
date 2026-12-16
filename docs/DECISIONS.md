@@ -146,3 +146,33 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** the Rego input document does not include the enforcement mode, and the gateway queries `data.agentgate.tools.decision` by default (configurable as `policy.query`).
 - **Reason:** a bundle that branched on the mode would make shadow results differ from what enforcement does, defeating FR-15. The query path matches the spec's example policy (`package agentgate.tools`).
 - **Alternatives:** pass the mode and forbid branching on it by convention (unenforceable).
+
+## 2026-12-16 | T-03 | YAML parser and JSON Schema validator
+
+- **Decision:** `go.yaml.in/yaml/v3` v3.0.6 (MIT and Apache-2.0) parses `gateway.yaml`; `github.com/santhosh-tekuri/jsonschema/v6` v6.0.3 (Apache-2.0) validates it against `schemas/gateway.schema.json`. The validator brings `golang.org/x/text` v0.14.0 (BSD-3-Clause) as an indirect dependency.
+- **Reason:** the standard library has neither. `go.yaml.in/yaml/v3` is the maintained continuation of the archived `gopkg.in/yaml.v3` by the YAML organisation; `jsonschema/v6` supports draft 2020-12, ships the metaschemas (no network access) and returns structured errors, so messages can be written without echoing values.
+- **Alternatives:** `gopkg.in/yaml.v3` (archived); `sigs.k8s.io/yaml` (adds a dependency on top of a YAML parser); `github.com/xeipuuv/gojsonschema` (no draft 2020-12, unmaintained); Go struct checks only (the convention asks for a published JSON Schema).
+
+## 2026-12-16 | T-03 | Secret fields take only `${ENV_NAME}`
+
+- **Decision:** three fields are secret fields: `upstreams[].token`, `approvals.webhook_url` and `approvals.signing_secret`. Each must be exactly one `${ENV_NAME}` reference; there is no inline form and no default. A `${...}` anywhere else is an error, and so are credentials in `upstreams[].url` and `policy.bundle`. Messages name the field and the variable, never a value, and schema messages are rewritten so no document value is repeated.
+- **Reason:** the spec forbids secrets in `gateway.yaml`. Allowing `${...}` in every field would let a secret flow into a field that is logged or echoed; recognising "secret-looking" inline values by pattern would miss some. Rejecting anything but a reference is simpler and complete.
+- **Alternatives:** expand `${...}` everywhere (secrets can leak through ordinary fields); a `_file` variant that reads a mounted file (can be added later).
+
+## 2026-12-16 | T-03 | Configuration details beyond the spec example
+
+- **Decision:** `fail_open` uses `until` as in ADR-003 (not `expires`). A new `request_timeout_seconds` (default 60, or `approvals.timeout_seconds` + 60 when approvals are set) must be longer than the approval timeout, as ADR-004 step 8 asks of T-03. `listen` defaults to `127.0.0.1:8443`. Detector defaults: `secrets` and `injection` on and always required, `pii` and `ml` off (they need a sidecar). No rate limit applies unless `limits` is set (T-12 decides defaults). `approvals.on_timeout` accepts only `deny`. Anchors, aliases, merge keys, custom tags, duplicate keys and multi-document files are rejected; the file is at most 1 MiB.
+- **Reason:** follow the accepted ADRs; choose the more restrictive option where the spec is silent (loopback listener, no YAML features that hide or multiply content).
+- **Alternatives:** `0.0.0.0` by default (exposes the listener on every interface); a fixed request timeout (a valid approval configuration would fail with it).
+
+## 2026-12-16 | T-03 | The schema is embedded through a `schemas` Go package
+
+- **Decision:** `schemas/schemas.go` embeds `gateway.schema.json` with `go:embed`; `internal/config` imports it. The schema's `$id` is its raw GitHub URL, and it is compiled from the embedded copy only.
+- **Reason:** `go:embed` cannot reach files outside the package directory, and one file must stay the single source for both the binary and editor tooling. The package imports nothing from `internal/`, so `config` stays a leaf in the dependency rules.
+- **Alternatives:** a copy of the schema inside `internal/config` with a test that compares the two; reading the schema from disk at startup (the binary would depend on a file next to it).
+
+## 2026-12-16 | T-03 | Configuration problems are reported in two passes
+
+- **Decision:** the first pass reports YAML, schema and `${...}` placement problems; the cross-field checks (unique names, `url` or `command` per transport, credentials in URLs, listen address, timeouts, `fail_open`) run only when the first pass is clean. Each pass reports all of its problems at once, sorted by field path.
+- **Reason:** the cross-field checks need a document of the right shape; running them on a broken one gives misleading follow-up errors.
+- **Alternatives:** one pass with best-effort decoding (duplicate or confusing messages).

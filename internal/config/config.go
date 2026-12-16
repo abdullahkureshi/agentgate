@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import "time"
+
+// Mode is the enforcement mode.
+type Mode string
+
+// Enforcement modes.
+const (
+	// ModeEnforce applies every decision. It is the default.
+	ModeEnforce Mode = "enforce"
+	// ModeShadow evaluates and logs decisions as would_deny but blocks
+	// nothing in stages 2 to 6 (FR-15, ADR-004).
+	ModeShadow Mode = "shadow"
+)
+
+// Transport is how the gateway reaches an upstream MCP server.
+type Transport string
+
+// Upstream transports.
+const (
+	TransportHTTP  Transport = "http"
+	TransportStdio Transport = "stdio"
+)
+
+// Action is what a detector does with a finding.
+type Action string
+
+// Detector actions.
+const (
+	ActionAllow  Action = "allow" // record the finding, change nothing
+	ActionRedact Action = "redact"
+	ActionDeny   Action = "deny"
+)
+
+// Defaults applied by Load.
+const (
+	DefaultListen               = "127.0.0.1:8443"
+	DefaultMode                 = ModeEnforce
+	DefaultRequestTimeout       = 60 * time.Second
+	DefaultPolicyReload         = 30 * time.Second
+	DefaultPolicyQuery          = "data.agentgate.tools.decision"
+	DefaultInjectionThreshold   = 0.8
+	DefaultMLTimeout            = 40 * time.Millisecond
+	DefaultApprovalTimeout      = 300 * time.Second
+	DefaultOnTimeout            = "deny"
+	DefaultAuditSink            = "stdout"
+	MaxFailOpenWindow           = 7 * 24 * time.Hour
+	approvalRequestTimeoutSlack = 60 // seconds added to the approval timeout
+)
+
+// DefaultPIIEntities are the PII entities scanned when none are listed.
+var DefaultPIIEntities = []string{"EMAIL", "IBAN", "PHONE"}
+
+// Config is the parsed and validated gateway.yaml. Load returns it with
+// defaults applied and secrets expanded.
+type Config struct {
+	// Listen is the agent-facing listener address, host:port.
+	Listen string `json:"listen"`
+	// Mode is enforce (default) or shadow.
+	Mode Mode `json:"mode"`
+	// RequestTimeoutSeconds bounds one tools/call request. It is longer
+	// than Approvals.TimeoutSeconds when approvals are configured.
+	RequestTimeoutSeconds int `json:"request_timeout_seconds"`
+	// Upstreams are the MCP servers behind the gateway (at least one).
+	Upstreams []Upstream `json:"upstreams"`
+	// Policy is nil when no policy bundle is configured.
+	Policy *Policy `json:"policy,omitempty"`
+	// Detectors configures the content scanners.
+	Detectors Detectors `json:"detectors"`
+	// Limits configures rate limits and budgets (FR-07).
+	Limits Limits `json:"limits"`
+	// Approvals is nil when no approval channel is configured; calls that
+	// policy marks require_approval are then denied (ADR-004).
+	Approvals *Approvals `json:"approvals,omitempty"`
+	// Audit configures the audit log.
+	Audit Audit `json:"audit"`
+	// FailOpen is the time-boxed emergency switch from ADR-003.
+	FailOpen FailOpen `json:"fail_open"`
+}
+
+// RequestTimeout returns RequestTimeoutSeconds as a duration.
+func (c *Config) RequestTimeout() time.Duration {
+	return time.Duration(c.RequestTimeoutSeconds) * time.Second
+}
+
+// Upstream is one MCP server behind the gateway.
+type Upstream struct {
+	// Name identifies the upstream in policy input and audit events. Unique.
+	Name      string    `json:"name"`
+	Transport Transport `json:"transport"`
+	// URL is the MCP endpoint (transport http only).
+	URL string `json:"url,omitempty"`
+	// Command is the program and its arguments (transport stdio only).
+	Command []string `json:"command,omitempty"`
+	// PinFile is the tool-definition pin file (FR-09), optional.
+	PinFile string `json:"pin_file,omitempty"`
+	// Token is a bearer token for the upstream (transport http only).
+	Token Secret `json:"token"`
+}
+
+// Policy configures the OPA policy bundle (FR-08).
+type Policy struct {
+	// Bundle is a local path or git+https URL.
+	Bundle        string `json:"bundle"`
+	ReloadSeconds int    `json:"reload_seconds"`
+	// Query is the Rego decision to evaluate.
+	Query string `json:"query"`
+}
+
+// ReloadInterval returns ReloadSeconds as a duration.
+func (p *Policy) ReloadInterval() time.Duration {
+	return time.Duration(p.ReloadSeconds) * time.Second
+}
+
+// Detectors configures the content scanners. Required detectors deny the
+// call when they are unavailable; optional ones are skipped and logged
+// (ADR-003). Built-in detectors (secrets, injection) are always required.
+type Detectors struct {
+	Secrets   SecretsDetector   `json:"secrets"`
+	PII       PIIDetector       `json:"pii"`
+	Injection InjectionDetector `json:"injection"`
+	ML        MLDetector        `json:"ml"`
+}
+
+// SecretsDetector configures secret detection (FR-05).
+type SecretsDetector struct {
+	Enabled  bool   `json:"enabled"`
+	Required bool   `json:"required"`
+	Action   Action `json:"action"`
+}
+
+// PIIDetector configures PII detection (FR-11).
+type PIIDetector struct {
+	Enabled  bool     `json:"enabled"`
+	Required bool     `json:"required"`
+	Entities []string `json:"entities"`
+	Action   Action   `json:"action"`
+}
+
+// InjectionDetector configures rule-based prompt-injection detection (FR-06).
+type InjectionDetector struct {
+	Enabled  bool `json:"enabled"`
+	Required bool `json:"required"`
+	// Threshold is the score from 0 to 1 at which Action applies.
+	Threshold float64 `json:"threshold"`
+	Action    Action  `json:"action"`
+}
+
+// MLDetector configures the optional ML classifier sidecar (FR-12).
+type MLDetector struct {
+	Enabled   bool `json:"enabled"`
+	Required  bool `json:"required"`
+	TimeoutMS int  `json:"timeout_ms"`
+}
+
+// Timeout returns TimeoutMS as a duration.
+func (m MLDetector) Timeout() time.Duration {
+	return time.Duration(m.TimeoutMS) * time.Millisecond
+}
+
+// Limits configures rate limits and budget caps (FR-07). A nil Limit means
+// no limit at that level.
+type Limits struct {
+	Default  *Limit           `json:"default,omitempty"`
+	PerAgent map[string]Limit `json:"per_agent,omitempty"`
+	PerTool  map[string]Limit `json:"per_tool,omitempty"`
+}
+
+// Limit is one rate limit and budget. A zero field means not limited.
+type Limit struct {
+	CallsPerMinute int     `json:"calls_per_minute,omitempty"`
+	DailyBudgetEUR float64 `json:"daily_budget_eur,omitempty"`
+}
+
+// Approvals configures human-in-the-loop approvals (FR-10).
+type Approvals struct {
+	// Channel is slack or webhook.
+	Channel        string `json:"channel"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	// OnTimeout is always deny.
+	OnTimeout     string `json:"on_timeout"`
+	WebhookURL    Secret `json:"webhook_url"`
+	SigningSecret Secret `json:"signing_secret"`
+}
+
+// Timeout returns TimeoutSeconds as a duration.
+func (a *Approvals) Timeout() time.Duration {
+	return time.Duration(a.TimeoutSeconds) * time.Second
+}
+
+// Audit configures the audit log (FR-04).
+type Audit struct {
+	Sinks []string `json:"sinks"`
+	// LogPayloads writes full payloads to the audit log. Default false.
+	LogPayloads bool `json:"log_payloads"`
+}
+
+// FailOpen is the emergency switch from ADR-003. It is active only while
+// Enabled is true and the current time is before Until.
+type FailOpen struct {
+	Enabled bool      `json:"enabled"`
+	Reason  string    `json:"reason,omitempty"`
+	Until   time.Time `json:"until,omitzero"`
+}
+
+// Active reports whether fail-open applies at time now.
+func (f FailOpen) Active(now time.Time) bool {
+	return f.Enabled && now.Before(f.Until)
+}
+
+// defaults returns a Config holding every default that applies before the
+// file is decoded on top of it. Defaults inside optional blocks (policy,
+// approvals) and derived defaults are applied by applyDefaults.
+func defaults() Config {
+	return Config{
+		Listen: DefaultListen,
+		Mode:   DefaultMode,
+		Detectors: Detectors{
+			Secrets:   SecretsDetector{Enabled: true, Required: true, Action: ActionRedact},
+			PII:       PIIDetector{Enabled: false, Required: true, Action: ActionRedact},
+			Injection: InjectionDetector{Enabled: true, Required: true, Threshold: DefaultInjectionThreshold, Action: ActionDeny},
+			ML:        MLDetector{Enabled: false, Required: false, TimeoutMS: int(DefaultMLTimeout / time.Millisecond)},
+		},
+		Audit: Audit{Sinks: []string{DefaultAuditSink}},
+	}
+}
+
+// applyDefaults fills defaults that depend on optional blocks or on other
+// fields.
+func applyDefaults(c *Config) {
+	if c.Policy != nil {
+		if c.Policy.ReloadSeconds == 0 {
+			c.Policy.ReloadSeconds = int(DefaultPolicyReload / time.Second)
+		}
+		if c.Policy.Query == "" {
+			c.Policy.Query = DefaultPolicyQuery
+		}
+	}
+	if len(c.Detectors.PII.Entities) == 0 {
+		c.Detectors.PII.Entities = append([]string(nil), DefaultPIIEntities...)
+	}
+	if c.Approvals != nil {
+		if c.Approvals.TimeoutSeconds == 0 {
+			c.Approvals.TimeoutSeconds = int(DefaultApprovalTimeout / time.Second)
+		}
+		if c.Approvals.OnTimeout == "" {
+			c.Approvals.OnTimeout = DefaultOnTimeout
+		}
+	}
+	if c.RequestTimeoutSeconds == 0 {
+		c.RequestTimeoutSeconds = int(DefaultRequestTimeout / time.Second)
+		if c.Approvals != nil {
+			c.RequestTimeoutSeconds = c.Approvals.TimeoutSeconds + approvalRequestTimeoutSlack
+		}
+	}
+}
