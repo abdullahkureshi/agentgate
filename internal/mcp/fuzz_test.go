@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package mcp
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc"
+)
+
+// rawView is what every decoded view exposes.
+type rawView interface {
+	Object() Object
+	Raw() []byte
+}
+
+// viewDecoder runs one decoder and returns the view as a rawView.
+type viewDecoder struct {
+	name   string
+	decode func([]byte) (rawView, error)
+}
+
+func decoderFor[T rawView](name string, f func([]byte) (T, error)) viewDecoder {
+	return viewDecoder{name, func(b []byte) (rawView, error) {
+		v, err := f(b)
+		if err != nil {
+			return nil, err
+		}
+		return v, nil
+	}}
+}
+
+func viewDecoders() []viewDecoder {
+	return []viewDecoder{
+		decoderFor("InitializeParams", DecodeInitializeParams),
+		decoderFor("InitializeResult", DecodeInitializeResult),
+		decoderFor("DiscoverParams", DecodeDiscoverParams),
+		decoderFor("DiscoverResult", DecodeDiscoverResult),
+		decoderFor("ListToolsParams", DecodeListToolsParams),
+		decoderFor("ListToolsResult", DecodeListToolsResult),
+		decoderFor("CallToolParams", DecodeCallToolParams),
+		decoderFor("CallToolResult", DecodeCallToolResult),
+		decoderFor("InputRequiredResult", DecodeInputRequiredResult),
+	}
+}
+
+// FuzzViews runs every view decoder on the same input. Properties: no
+// panic; the input is not modified; every error is of the documented type
+// with an allowlisted message; every decoded view keeps the input bytes and
+// its members survive re-encoding; Classify agrees with
+// ResolveProtocolVersion.
+func FuzzViews(f *testing.F) {
+	for _, s := range []string{
+		legacyInitParams, legacyInitResult, modernDiscoverRP, discoverResult,
+		legacyListParams, legacyListResult, modernListResult, legacyCallParams,
+		modernCallParams, allContentResult, inputRequiredJSON,
+		`{"content":[{"type":"video","x":1}]}`,
+		`{"_meta":{"io.modelcontextprotocol\/protocolVersion":"2026-07-28"}}`,
+	} {
+		f.Add([]byte(s))
+	}
+	for _, c := range invalidCases() {
+		f.Add([]byte(c.input))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		orig := bytes.Clone(in)
+		for _, d := range viewDecoders() {
+			v, err := d.decode(in)
+			if err != nil {
+				checkViewError(t, err)
+				continue
+			}
+			if !bytes.Equal(v.Raw(), orig) {
+				t.Fatalf("%s: Raw() differs from the input", d.name)
+			}
+			checkReencode(t, d.name, v.Object())
+		}
+		v, era, err := ResolveProtocolVersion(MethodToolsCall, in, "")
+		if err != nil {
+			checkViewError(t, err)
+		}
+		if got := Classify(MethodToolsCall, in); got != era {
+			t.Fatalf("Classify = %v, ResolveProtocolVersion = %v", got, era)
+		}
+		if (era == EraModern) != (v != "") {
+			t.Fatalf("version %q with era %v", v, era)
+		}
+		if !bytes.Equal(in, orig) {
+			t.Fatal("a decoder modified its input")
+		}
+	})
+}
+
+// checkReencode checks that the compact form of an unmodified object has the
+// same members, names and values byte-exact and in order.
+func checkReencode(t *testing.T, name string, o Object) {
+	t.Helper()
+	enc, err := o.MarshalJSON()
+	if err != nil {
+		t.Fatalf("%s: MarshalJSON: %v", name, err)
+	}
+	again, err := ParseObject(enc)
+	if err != nil {
+		t.Fatalf("%s: re-encoded object is invalid: %v", name, err)
+	}
+	if len(o.members) != len(again.members) {
+		t.Fatalf("%s: %d members became %d", name, len(o.members), len(again.members))
+	}
+	for i := range o.members {
+		if !reflect.DeepEqual(o.members[i], again.members[i]) {
+			t.Fatalf("%s: member %d changed", name, i)
+		}
+	}
+}
+
+// BenchmarkParseAndDecodeCallTool64K parses a 64 KiB tools/call request and
+// decodes its CallToolParams view. The budget for both is 0.5 ms.
+func BenchmarkParseAndDecodeCallTool64K(b *testing.B) {
+	const size = 64 << 10
+	head := `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"write_file","arguments":{`
+	text := head + `"path":"/w/notes.txt","content":"`
+	var members strings.Builder
+	members.WriteString(head)
+	for i := 0; members.Len() < size-200; i++ {
+		fmt.Fprintf(&members, `"k%d":{"text":"line %d with some content","n":%d,"ok":true},`, i, i, i)
+	}
+	members.WriteString(`"pad":"`)
+	for _, c := range []struct{ name, prefix string }{
+		{"text", text},
+		{"members", members.String()},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			tail := `"}}}`
+			in := []byte(c.prefix + strings.Repeat("a", size-len(c.prefix)-len(tail)) + tail)
+			b.SetBytes(int64(len(in)))
+			b.ReportAllocs()
+			for b.Loop() {
+				p, err := jsonrpc.Parse(in, jsonrpc.Limits{})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if _, err := DecodeCallToolParams(p.Message.(*jsonrpc.Request).Params); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// TestDecodersReturnPlainNil guards against typed-nil errors: success must
+// compare equal to nil through the error interface.
+func TestDecodersReturnPlainNil(t *testing.T) {
+	for name, err := range map[string]error{
+		"DecodeRequestMeta":     second(DecodeRequestMeta(nil)),
+		"DecodeListToolsParams": second(DecodeListToolsParams(nil)),
+		"DecodeCallToolParams":  second(DecodeCallToolParams([]byte(legacyCallParams))),
+	} {
+		if err != nil {
+			t.Errorf("%s: error = %#v, want nil", name, err)
+		}
+	}
+	var je *jsonrpc.Error
+	if _, err := DecodeCallToolParams(nil); !errors.As(err, &je) || je.Code != jsonrpc.CodeInvalidParams {
+		t.Errorf("absent params = %v, want -32602", err)
+	}
+}
+
+func second[T any](_ T, err error) error { return err }

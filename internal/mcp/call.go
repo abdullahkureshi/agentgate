@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package mcp
+
+import "strconv"
+
+// CallToolParams is a view of tools/call params.
+type CallToolParams struct {
+	obj             Object
+	name            string
+	arguments       []byte
+	inputResponses  []byte
+	requestState    string
+	hasRequestState bool
+	meta            Meta
+}
+
+// DecodeCallToolParams decodes tools/call params. name must be a non-empty
+// string; arguments and inputResponses, when present, must be objects (null
+// is rejected).
+// The arguments are kept byte-exact for policy and detectors.
+func DecodeCallToolParams(raw []byte) (*CallToolParams, error) {
+	d, err := root(raw, false)
+	if err != nil {
+		return nil, err
+	}
+	p := &CallToolParams{obj: d.obj}
+	p.name, _ = d.str("name", true, wantNonEmpty)
+	if args, ok := d.raw("arguments"); ok {
+		if args[0] != '{' {
+			d.fail("arguments", wantObject)
+		}
+		p.arguments = args
+	}
+	if irs, ok := d.object("inputResponses", false); ok {
+		p.inputResponses = irs.Raw()
+	}
+	p.requestState, p.hasRequestState = d.str("requestState", false, wantString)
+	p.meta = d.meta()
+	if d.err != nil {
+		return nil, d.err
+	}
+	return p, nil
+}
+
+// Name returns the tool name.
+func (p *CallToolParams) Name() string { return p.name }
+
+// Arguments returns the arguments object exactly as received, or nil when
+// absent.
+func (p *CallToolParams) Arguments() []byte { return p.arguments }
+
+// HasArguments reports whether arguments was present.
+func (p *CallToolParams) HasArguments() bool { return p.arguments != nil }
+
+// InputResponses returns the raw inputResponses object of a retried multi
+// round-trip request (2026-07-28), or nil. They are client content that
+// detectors must scan.
+func (p *CallToolParams) InputResponses() []byte { return p.inputResponses }
+
+// RequestState returns the opaque requestState of a retried request.
+func (p *CallToolParams) RequestState() (string, bool) {
+	return p.requestState, p.hasRequestState
+}
+
+// Meta returns the _meta object.
+func (p *CallToolParams) Meta() Meta { return p.meta }
+
+// Object returns all members, including unknown ones such as task.
+func (p *CallToolParams) Object() Object { return p.obj }
+
+// Raw returns the params exactly as received.
+func (p *CallToolParams) Raw() []byte { return p.obj.Raw() }
+
+// PeekResultType returns the resultType of any result, ResultComplete when
+// absent, so the caller can pick DecodeCallToolResult or
+// DecodeInputRequiredResult.
+func PeekResultType(raw []byte) (ResultType, error) {
+	d, err := root(raw, true)
+	if err != nil {
+		return "", err
+	}
+	rt := d.resultType()
+	if d.err != nil {
+		return "", d.err
+	}
+	return rt, nil
+}
+
+// CallToolResult is a view of a complete tools/call result.
+type CallToolResult struct {
+	obj        Object
+	content    []ContentBlock
+	structured []byte
+	isError    bool
+	resultType ResultType
+	meta       Meta
+}
+
+// DecodeCallToolResult decodes a complete tools/call result: content (an
+// array of content blocks, possibly empty) is required, isError must be a
+// boolean when present and structuredContent may be any JSON value. A
+// result whose resultType is not complete is an error here; see
+// DecodeInputRequiredResult.
+func DecodeCallToolResult(raw []byte) (*CallToolResult, error) {
+	d, err := root(raw, true)
+	if err != nil {
+		return nil, err
+	}
+	r := &CallToolResult{obj: d.obj}
+	r.resultType = d.resultType()
+	d.requireComplete(r.resultType)
+	if es, ok := d.array("content", true); ok {
+		r.content = make([]ContentBlock, 0, len(es))
+		for i, e := range es {
+			key := "content[" + strconv.Itoa(i) + "]"
+			obj, err := parseObject(e)
+			if err != nil {
+				d.fail(key, wantObject)
+				break
+			}
+			c := d.child(key, obj)
+			b := decodeContentBlock(c)
+			d.adopt(c)
+			if d.err != nil {
+				break
+			}
+			r.content = append(r.content, b)
+		}
+	}
+	r.structured, _ = d.raw("structuredContent")
+	if b := d.boolean("isError"); b != nil {
+		r.isError = *b
+	}
+	r.meta = d.meta()
+	if d.err != nil {
+		return nil, d.err
+	}
+	return r, nil
+}
+
+// Content returns the content blocks in order.
+func (r *CallToolResult) Content() []ContentBlock {
+	return append([]ContentBlock(nil), r.content...)
+}
+
+// StructuredContent returns the raw structuredContent value, or nil.
+func (r *CallToolResult) StructuredContent() []byte { return r.structured }
+
+// IsError reports whether the tool reported an execution error.
+func (r *CallToolResult) IsError() bool { return r.isError }
+
+// ResultType returns resultType (complete when absent).
+func (r *CallToolResult) ResultType() ResultType { return r.resultType }
+
+// Meta returns the _meta object.
+func (r *CallToolResult) Meta() Meta { return r.meta }
+
+// Object returns all members.
+func (r *CallToolResult) Object() Object { return r.obj }
+
+// Raw returns the result exactly as received.
+func (r *CallToolResult) Raw() []byte { return r.obj.Raw() }
+
+// ContentType is the kind of a content block.
+type ContentType string
+
+// Content block kinds. ContentUnknown is any other type: it is kept, and
+// detectors must scan or deny it.
+const (
+	ContentText         ContentType = "text"
+	ContentImage        ContentType = "image"
+	ContentAudio        ContentType = "audio"
+	ContentResourceLink ContentType = "resource_link"
+	ContentResource     ContentType = "resource"
+	ContentUnknown      ContentType = "unknown"
+)
+
+// ContentBlock is a view of one content block.
+type ContentBlock struct {
+	obj      Object
+	kind     ContentType
+	typeName string
+	text     string
+	data     string
+	mimeType string
+	uri      string
+	name     string
+	resource Object
+	hasText  bool
+	hasBlob  bool
+	blob     string
+}
+
+func decodeContentBlock(d *decoder) ContentBlock {
+	b := ContentBlock{obj: d.obj}
+	b.typeName, _ = d.str("type", true, wantString)
+	switch ContentType(b.typeName) {
+	case ContentText:
+		b.kind = ContentText
+		b.text, b.hasText = d.str("text", true, wantString)
+	case ContentImage, ContentAudio:
+		b.kind = ContentType(b.typeName)
+		b.data, _ = d.str("data", true, wantString)
+		b.mimeType, _ = d.str("mimeType", true, wantString)
+	case ContentResourceLink:
+		b.kind = ContentResourceLink
+		b.uri, _ = d.str("uri", true, wantString)
+		b.name, _ = d.str("name", true, wantString)
+		b.mimeType, _ = d.str("mimeType", false, wantString)
+	case ContentResource:
+		b.kind = ContentResource
+		if obj, ok := d.object("resource", true); ok {
+			b.resource = obj
+			c := d.child("resource", obj)
+			b.uri, _ = c.str("uri", true, wantString)
+			b.mimeType, _ = c.str("mimeType", false, wantString)
+			b.text, b.hasText = c.str("text", false, wantString)
+			b.blob, b.hasBlob = c.str("blob", false, wantString)
+			if c.err == nil && b.hasText == b.hasBlob {
+				c.fail("text", wantTextOrBlob)
+			}
+			d.adopt(c)
+		}
+	default:
+		b.kind = ContentUnknown
+	}
+	d.object("annotations", false) // must be an object when present
+	return b
+}
+
+// Type returns the block kind; ContentUnknown for an unrecognised type.
+func (b ContentBlock) Type() ContentType { return b.kind }
+
+// TypeName returns the type member exactly as received.
+func (b ContentBlock) TypeName() string { return b.typeName }
+
+// Text returns the text of a text block or of an embedded text resource.
+func (b ContentBlock) Text() (string, bool) { return b.text, b.hasText }
+
+// Data returns the base64 data of an image or audio block (not decoded).
+func (b ContentBlock) Data() string { return b.data }
+
+// Blob returns the base64 blob of an embedded binary resource.
+func (b ContentBlock) Blob() (string, bool) { return b.blob, b.hasBlob }
+
+// MimeType returns the MIME type, when the block has one.
+func (b ContentBlock) MimeType() string { return b.mimeType }
+
+// URI returns the URI of a resource link or an embedded resource (not
+// resolved).
+func (b ContentBlock) URI() string { return b.uri }
+
+// Name returns the name of a resource link.
+func (b ContentBlock) Name() string { return b.name }
+
+// Resource returns the embedded resource object of a resource block.
+func (b ContentBlock) Resource() Object { return b.resource }
+
+// Annotations returns the raw annotations object, or nil.
+func (b ContentBlock) Annotations() []byte {
+	v, _ := b.obj.Get("annotations")
+	return v
+}
+
+// Object returns all members.
+func (b ContentBlock) Object() Object { return b.obj }
+
+// Raw returns the block exactly as received.
+func (b ContentBlock) Raw() []byte { return b.obj.Raw() }
+
+// InputRequiredResult is a view of an interim multi round-trip result
+// (resultType "input_required", 2026-07-28). Its input requests are
+// server-initiated requests (elicitation, sampling and so on) whose content
+// reaches the user or the model, so detectors must scan them.
+type InputRequiredResult struct {
+	obj             Object
+	inputRequests   Object
+	hasRequests     bool
+	requestState    string
+	hasRequestState bool
+	meta            Meta
+}
+
+// DecodeInputRequiredResult decodes an input_required result. inputRequests
+// must be an object when present, requestState a string, and at least one
+// of them must be present.
+func DecodeInputRequiredResult(raw []byte) (*InputRequiredResult, error) {
+	d, err := root(raw, true)
+	if err != nil {
+		return nil, err
+	}
+	r := &InputRequiredResult{obj: d.obj}
+	if d.resultType() != ResultInputRequired {
+		d.fail("resultType", wantInputRequired)
+	}
+	r.inputRequests, r.hasRequests = d.object("inputRequests", false)
+	r.requestState, r.hasRequestState = d.str("requestState", false, wantString)
+	if !r.hasRequests && !r.hasRequestState {
+		d.fail("inputRequests", wantPresent)
+	}
+	r.meta = d.meta()
+	if d.err != nil {
+		return nil, d.err
+	}
+	return r, nil
+}
+
+// InputRequests returns the inputRequests map: keys are server-assigned
+// identifiers, values the raw request objects.
+func (r *InputRequiredResult) InputRequests() (Object, bool) {
+	return r.inputRequests, r.hasRequests
+}
+
+// RequestState returns the opaque requestState.
+func (r *InputRequiredResult) RequestState() (string, bool) {
+	return r.requestState, r.hasRequestState
+}
+
+// Meta returns the _meta object.
+func (r *InputRequiredResult) Meta() Meta { return r.meta }
+
+// Object returns all members.
+func (r *InputRequiredResult) Object() Object { return r.obj }
+
+// Raw returns the result exactly as received.
+func (r *InputRequiredResult) Raw() []byte { return r.obj.Raw() }
