@@ -176,3 +176,9 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** the first pass reports YAML, schema and `${...}` placement problems; the cross-field checks (unique names, `url` or `command` per transport, credentials in URLs, listen address, timeouts, `fail_open`) run only when the first pass is clean. Each pass reports all of its problems at once, sorted by field path.
 - **Reason:** the cross-field checks need a document of the right shape; running them on a broken one gives misleading follow-up errors.
 - **Alternatives:** one pass with best-effort decoding (duplicate or confusing messages).
+
+## 2026-12-19 | T-03 | Stricter values than the schema types allow
+
+- **Decision:** `fail_open.until` takes RFC 3339 with upper case `T` and `Z` and no leap second; `calls_per_minute` is at most 1000000000; query parameters with a credential-like name are rejected in `upstreams[].url`. The bare user `git` is allowed in an ssh `policy.bundle` URL. The field path of an invalid `limits.per_agent` or `limits.per_tool` key comes from the schema location of the failed keyword, not from the instance location that the validator reports.
+- **Reason:** everything the schema accepts must also decode in Go, or the error has no field path. A token in a query string is an inline secret that ends up in access logs. `jsonschema/v6` v6.0.3 shares memory between the locations of `propertyNames` errors and sibling fields, so the reported path was sometimes wrong.
+- **Alternatives:** normalise lower case `t` and `z` and leap seconds before decoding (more code for forms nobody writes); reject every query string (some servers select a tenant there); repeat the key patterns in Go (two copies that can drift apart).

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // secretFields lists the secret fields as path patterns; "*" matches any
@@ -95,10 +96,13 @@ func validateSemantics(c *Config, now time.Time, errs *errorList) {
 
 func validateListen(listen string, errs *errorList) {
 	path := []string{"listen"}
-	_, port, err := net.SplitHostPort(listen)
+	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		errs.add(path, "must be host:port, for example 127.0.0.1:8443")
 		return
+	}
+	if strings.ContainsFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		errs.add(path, "host must not contain spaces")
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {
@@ -156,17 +160,53 @@ func validateUpstreamURL(raw string, path []string, errs *errorList) {
 	if u.User != nil {
 		errs.add(path, "must not contain credentials; use the token field")
 	}
+	// ParseQuery instead of u.Query, which drops malformed parameters.
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		errs.add(path, "has an invalid query string")
+	}
+	for name := range query {
+		if isCredentialParam(name) {
+			errs.add(path, "must not contain credentials in the query string; use the token field")
+			break
+		}
+	}
+}
+
+// isCredentialParam reports whether a query parameter name looks like it
+// carries a credential. Case, "-", "_" and "." are ignored, so access_token,
+// X-Api-Key and accessToken all match. Keep in sync with
+// docs/configuration.md.
+func isCredentialParam(name string) bool {
+	n := strings.NewReplacer("-", "", "_", "", ".", "").Replace(strings.ToLower(name))
+	for _, suffix := range []string{"token", "apikey", "accesskey", "secretkey", "secret", "password"} {
+		if strings.HasSuffix(n, suffix) {
+			return true
+		}
+	}
+	switch n {
+	case "auth", "authorization", "bearer", "credential", "credentials", "jwt", "passwd", "pwd", "sig", "signature":
+		return true
+	}
+	return false
 }
 
 // hasCredentials reports whether a URL-like string carries user info such
-// as https://user:token@host. It never returns the credentials.
+// as https://user:token@host. The bare user "git" in an ssh URL
+// (git+ssh://git@host/...) is the usual login name, not a credential.
 func hasCredentials(s string) bool {
 	scheme, rest, ok := strings.Cut(s, "://")
 	if !ok || scheme == "" {
 		return false
 	}
 	host, _, _ := strings.Cut(rest, "/")
-	return strings.Contains(host, "@")
+	at := strings.LastIndex(host, "@")
+	if at < 0 {
+		return false
+	}
+	scheme = strings.ToLower(scheme)
+	isSSH := scheme == "ssh" || scheme == "git+ssh"
+	return !isSSH || host[:at] != "git"
 }
 
 func validateDetectors(d *Detectors, errs *errorList) {

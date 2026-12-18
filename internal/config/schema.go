@@ -40,6 +40,19 @@ func compileSchema(src []byte) (*jsonschema.Schema, error) {
 	return sch, nil
 }
 
+// keyPaths gives the field path of every map whose keys the schema checks
+// with propertyNames, by the location of that keyword in the schema.
+//
+// jsonschema v6.0.3 reports these errors with an InstanceLocation that
+// shares memory with the locations of sibling fields, so it can be
+// overwritten with another field's path before Validate returns. The schema
+// location is a string and is reliable. TestSchemaLocationsReliable fails
+// when the schema gains a propertyNames that is missing here.
+var keyPaths = map[string][]string{
+	schemas.GatewayURL + "#/$defs/limits/properties/per_agent/propertyNames": {"limits", "per_agent"},
+	schemas.GatewayURL + "#/$defs/limits/properties/per_tool/propertyNames":  {"limits", "per_tool"},
+}
+
 // validateSchema checks tree against the gateway schema and returns one
 // problem per failed keyword.
 func validateSchema(tree any) []FieldError {
@@ -63,8 +76,13 @@ func schemaProblems(err error) []FieldError {
 	var out []FieldError
 	var walk func(*jsonschema.ValidationError)
 	walk = func(e *jsonschema.ValidationError) {
-		_, isKey := e.ErrorKind.(*kind.PropertyNames)
-		if len(e.Causes) == 0 || isKey {
+		if _, isKey := e.ErrorKind.(*kind.PropertyNames); isKey {
+			// Not e.InstanceLocation, see keyPaths. An unknown location
+			// is reported at the root: still an error, never a wrong field.
+			out = append(out, FieldError{Path: formatPath(keyPaths[e.SchemaURL]), Reason: describe(e.ErrorKind)})
+			return
+		}
+		if len(e.Causes) == 0 {
 			out = append(out, FieldError{Path: formatPath(e.InstanceLocation), Reason: describe(e.ErrorKind)})
 			return
 		}
@@ -96,7 +114,10 @@ func describe(k jsonschema.ErrorKind) string {
 	case *kind.Pattern:
 		return patternReason(k.Want)
 	case *kind.Format:
-		return "must be a valid " + k.Want + " (RFC 3339, for example 2026-12-17T08:00:00Z)"
+		if k.Want == "date-time" {
+			return dateTimeReason
+		}
+		return "must be a valid " + k.Want
 	case *kind.MinItems:
 		return fmt.Sprintf("must have at least %d item(s)", k.Want)
 	case *kind.MinProperties:
@@ -116,11 +137,21 @@ func describe(k jsonschema.ErrorKind) string {
 	}
 }
 
+const (
+	// dateTimePattern is the pattern of fail_open.until in the schema. It
+	// narrows the date-time format to what time.Time can decode: RFC 3339
+	// also allows lower case t and z and leap seconds, Go does not.
+	dateTimePattern = `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:[0-5]\d(\.\d+)?(Z|[+-]\d{2}:\d{2})$`
+	dateTimeReason  = "must be a valid date-time (RFC 3339 with upper case T and Z and no leap second, for example 2026-12-17T08:00:00Z)"
+)
+
 // patternReason explains a pattern failure without echoing the value.
 func patternReason(pattern string) string {
 	switch pattern {
 	case secretRefPattern.String():
 		return errInlineSecret.Error()
+	case dateTimePattern:
+		return dateTimeReason
 	case `^https?://`:
 		return "must be an http:// or https:// URL"
 	default:

@@ -30,7 +30,7 @@ Problems are found in two passes. The first checks YAML syntax, the schema (stru
 - At most 1 MiB and exactly one YAML document.
 - Unknown keys are errors, at every level.
 - Duplicate keys, anchors, aliases, merge keys (`<<`) and custom tags are not supported.
-- Timestamps use RFC 3339, for example `2026-12-17T08:00:00Z`.
+- Timestamps use RFC 3339 with upper case `T` and `Z` and no leap second, for example `2026-12-17T08:00:00Z`.
 
 ## Secrets
 
@@ -47,7 +47,8 @@ These are errors:
 - an inline value in a secret field, for example `token: abc123` or `token: "x${TOKEN}"`;
 - a variable that is not set or is empty;
 - a `${...}` reference in any other field or in a key;
-- credentials in a URL (`https://user:password@host`) in `upstreams[].url` or `policy.bundle`.
+- credentials in a URL (`https://user:password@host`) in `upstreams[].url` or `policy.bundle`. The bare user `git` in an ssh URL (`git+ssh://git@host/...`) is not a credential;
+- a query parameter in `upstreams[].url` whose name looks like a credential. Case, `-`, `_` and `.` are ignored. Names that end in `token`, `api_key`, `access_key`, `secret_key`, `secret` or `password` match, and so do `auth`, `authorization`, `bearer`, `credential`, `credentials`, `jwt`, `passwd`, `pwd`, `sig` and `signature`. Other names are not recognised, so never put a secret in a URL.
 
 Error messages name the field and the variable, never a value. The loaded secret prints as `[REDACTED]` in logs and `fmt` output.
 
@@ -57,7 +58,7 @@ Error messages name the field and the variable, never a value. The loaded secret
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `listen` | `host:port` | `127.0.0.1:8443` | Agent-facing listener. Port 1 to 65535. Use `0.0.0.0:8443` in a container. |
+| `listen` | `host:port` | `127.0.0.1:8443` | Agent-facing listener. Port 1 to 65535, no spaces in the host. Use `0.0.0.0:8443` in a container. |
 | `mode` | `enforce` \| `shadow` | `enforce` | `shadow` evaluates and logs `would_deny` but blocks nothing in stages 2 to 6; authentication and audit are always enforced (FR-15, T-17). |
 | `request_timeout_seconds` | integer 1 to 86400 | 60, or `approvals.timeout_seconds` + 60 when `approvals` is set | Timeout for one `tools/call`. Cross-field: must be longer than `approvals.timeout_seconds`, so a held call does not time out before its approval ([ADR-004](adr/ADR-004-interceptor-pipeline.md), step 8). |
 | `upstreams` | list | required, at least one | MCP servers behind the gateway. |
@@ -74,7 +75,7 @@ Error messages name the field and the variable, never a value. The loaded secret
 | --- | --- | --- | --- |
 | `name` | string | required | Lower case letters, digits, `-` and `_`, up to 63 characters. Cross-field: unique. |
 | `transport` | `http` \| `stdio` | required | |
-| `url` | `http://` or `https://` URL | | Cross-field: required for `http`, not allowed for `stdio`; must have a host and no credentials. |
+| `url` | `http://` or `https://` URL | | Cross-field: required for `http`, not allowed for `stdio`; must have a host, a valid query string and no credentials. |
 | `command` | list of strings | | Program and arguments. Cross-field: required for `stdio`, not allowed for `http`. |
 | `pin_file` | path | none | Tool-definition pin file (FR-09). |
 | `token` | secret | none | Cross-field: `http` only. |
@@ -106,7 +107,7 @@ Each detector has `enabled` and `required`. A required detector that is unavaila
 | `per_agent` | map of agent name to limit | |
 | `per_tool` | map of tool name to limit | Tool names may contain `/`, for example `github/push_files`. |
 
-A limit has at least one of `calls_per_minute` (integer, at least 1) and `daily_budget_eur` (number, at least 0). No limit is applied when the section is missing.
+A limit has at least one of `calls_per_minute` (integer, 1 to 1000000000) and `daily_budget_eur` (number, at least 0). No limit is applied when the section is missing.
 
 ### `approvals`
 

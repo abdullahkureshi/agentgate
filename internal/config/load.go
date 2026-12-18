@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -84,9 +85,9 @@ func (l loader) parse(file string, data []byte) (*Config, error) {
 		return nil, errs.asError(file)
 	}
 
-	cfg, err := decodeStrict(tree)
-	if err != nil {
-		errs.add(nil, err.Error())
+	cfg, problem := decodeStrict(tree)
+	if problem != nil {
+		errs.addAll([]FieldError{*problem})
 		return nil, errs.asError(file)
 	}
 	applyDefaults(cfg)
@@ -187,6 +188,11 @@ func (errs *errorList) scalar(n *yaml.Node, path []string) any {
 			errs.add(path, "must be a finite number")
 			return nil
 		}
+		if f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+			// The schema takes 1e6 as an integer, but encoding/json does
+			// not decode "1e+06" into an int.
+			return json.Number(strconv.FormatFloat(f, 'f', -1, 64))
+		}
 		return json.Number(strconv.FormatFloat(f, 'g', -1, 64))
 	default:
 		errs.add(path, "unsupported YAML tag "+n.Tag)
@@ -195,11 +201,14 @@ func (errs *errorList) scalar(n *yaml.Node, path []string) any {
 }
 
 // decodeStrict decodes the validated tree into a Config that already holds
-// the defaults. Unknown keys are errors (the schema rejects them first).
-func decodeStrict(tree any) (*Config, error) {
+// the defaults. The schema rejects everything that cannot be decoded, so a
+// problem here means that the schema and Config disagree. Decoder messages
+// can quote the document, so they are not passed on.
+func decodeStrict(tree any) (*Config, *FieldError) {
+	undecodable := &FieldError{Reason: "cannot decode configuration: a value or key does not have the expected form"}
 	raw, err := json.Marshal(tree)
 	if err != nil {
-		return nil, fmt.Errorf("cannot decode configuration: %w", err)
+		return nil, undecodable
 	}
 	cfg := defaults()
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -207,9 +216,12 @@ func decodeStrict(tree any) (*Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
-			return nil, fmt.Errorf("%s: must be %s", typeErr.Field, typeErr.Type)
+			return nil, &FieldError{
+				Path:   formatPath(strings.Split(typeErr.Field, ".")),
+				Reason: "has the wrong type or is out of range",
+			}
 		}
-		return nil, fmt.Errorf("cannot decode configuration: %w", err)
+		return nil, undecodable
 	}
 	return &cfg, nil
 }

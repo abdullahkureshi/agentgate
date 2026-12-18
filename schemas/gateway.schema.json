@@ -151,7 +151,7 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
-        "calls_per_minute": { "type": "integer", "minimum": 1 },
+        "calls_per_minute": { "type": "integer", "minimum": 1, "maximum": 1000000000 },
         "daily_budget_eur": { "type": "number", "minimum": 0 }
       }
     },
@@ -221,7 +221,12 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "reason": { "type": "string" },
-        "until": { "type": "string", "format": "date-time" }
+        "until": {
+          "description": "RFC 3339 timestamp with upper case T and Z and no leap second.",
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:[0-5]\\d(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+        }
       }
     }
   }
