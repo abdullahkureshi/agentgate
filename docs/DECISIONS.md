@@ -201,3 +201,25 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** `policy.bundle` follows the credential rules of `upstreams[].url`, also for passwords with a slash and for the scp form. Only the bare user `git` over ssh is accepted. A location that can be read as `user:password@host` is rejected, except when the "password" is a port number followed by a path, as in `https://host:8443/path@v1`.
 - **Reason:** the file must not hold secrets, and a user name without a password is often a token.
 - **Alternatives:** accept any user name in the scp form (`TOKEN@host:path` would pass); reject every `@` (refs such as `path@v1` are common).
+## 2026-12-19 | T-02 | MCP revisions supported: 2026-07-28 (modern), 2025-11-25 and 2025-06-18 (legacy), dual-era
+
+- **Decision:** the gateway supports MCP 2026-07-28 (stateless: protocol version and client capabilities in every request's `_meta`) and the two `initialize`-handshake revisions 2025-11-25 and 2025-06-18. 2025-03-26 and 2024-11-05 are known but unsupported. The versions are one data table in `internal/mcp`. A request is classified as legacy (`initialize`), modern (`_meta` protocol version) or ambiguous; what to do with ambiguous traffic is left to the transports.
+- **Reason:** 2026-07-28 is the current revision (checked on 2026-12-16), clients and servers of the handshake era are still in use, and the spec's compatibility row asks for "2025-06-18 and later".
+- **Sources:** <https://modelcontextprotocol.io/specification/versioning>, <https://modelcontextprotocol.io/specification/2026-07-28/changelog>, <https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning>, <https://modelcontextprotocol.io/specification/2026-07-28/schema> (schema checked on 2026-12-19).
+- **Consequence:** modern traffic has no protocol session, so the gateway's own session key (rate limits, behavioural rules) comes from identity plus connection, never from `Mcp-Session-Id`. An ADR on protocol eras is needed before T-04 and T-06.
+- **Alternatives:** legacy revisions only (cannot serve current clients); 2026-07-28 only (breaks existing servers).
+
+## 2026-12-19 | T-02 | Strict JSON-RPC parsing
+
+- **Decision:** the parser is stricter than JSON-RPC 2.0 and `encoding/json`:
+  - duplicate object keys at any depth (compared after unescaping), invalid UTF-8, unpaired surrogates, a byte order mark, trailing data and nesting deeper than 64 are parse errors (-32700);
+  - a message over the size limit (default 1 MiB) is -32600 and is never decoded. Limits are passed per call, so requests and responses can have different ones;
+  - request IDs are strings or integers of at most 20 digits; `null`, fractions, exponents and `-0` are rejected. The ID token is kept exactly as received;
+  - every batch is parsed, then rejected with a single -32600 and a null ID, because no supported MCP revision has batching;
+  - an error response without an `id` is read as `id: null`, which the MCP schema allows;
+  - unknown envelope members are dropped; unknown members inside `params` and `result` are kept byte-exact;
+  - `"arguments": null` and a non-object `inputResponses` are -32602;
+  - `inputSchema.type` is not checked by the parser; schema checks belong to T-09 and T-16.
+- **Reason:** if the gateway reads a message differently from the server behind it, an attacker can show policy one call and execute another. Rejecting ambiguous input closes that gap and fails closed.
+- **Consequence:** the views validate their input again instead of trusting the caller, so a `tools/call` is scanned twice. On a laptop (i5-13420H), parsing plus decoding 64 KiB takes about 0.2 ms for one long string and about 0.9 ms for a thousand small objects, against a 0.5 ms target. Skipping the second pass for already parsed messages is a possible optimisation.
+- **Alternatives:** `encoding/json` with struct tags (silently keeps the last duplicate key, matches names case-insensitively and replaces invalid UTF-8); forwarding a re-serialised message (changes bytes that clients and servers may depend on).
