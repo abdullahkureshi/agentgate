@@ -36,6 +36,7 @@ func DecodeCallToolParams(raw []byte) (*CallToolParams, error) {
 		p.inputResponses = irs.Raw()
 	}
 	p.requestState, p.hasRequestState = d.str("requestState", false, wantString)
+	d.known("task")
 	p.meta = d.meta()
 	if d.err != nil {
 		return nil, d.err
@@ -66,7 +67,8 @@ func (p *CallToolParams) RequestState() (string, bool) {
 // Meta returns the _meta object.
 func (p *CallToolParams) Meta() Meta { return p.meta }
 
-// Object returns all members, including unknown ones such as task.
+// Object returns all members, including those without an accessor such as
+// task.
 func (p *CallToolParams) Object() Object { return p.obj }
 
 // Raw returns the params exactly as received.
@@ -74,7 +76,7 @@ func (p *CallToolParams) Raw() []byte { return p.obj.Raw() }
 
 // PeekResultType returns the resultType of any result, ResultComplete when
 // absent, so the caller can pick DecodeCallToolResult or
-// DecodeInputRequiredResult.
+// DecodeInputRequiredResult. A value MCP does not define is an error.
 func PeekResultType(raw []byte) (ResultType, error) {
 	d, err := root(raw, true)
 	if err != nil {
@@ -101,7 +103,7 @@ type CallToolResult struct {
 // array of content blocks, possibly empty) is required, isError must be a
 // boolean when present and structuredContent may be any JSON value. A
 // result whose resultType is not complete is an error here; see
-// DecodeInputRequiredResult.
+// DecodeInputRequiredResult. So is a member of another type of result.
 func DecodeCallToolResult(raw []byte) (*CallToolResult, error) {
 	d, err := root(raw, true)
 	if err != nil {
@@ -133,6 +135,7 @@ func DecodeCallToolResult(raw []byte) (*CallToolResult, error) {
 		r.isError = *b
 	}
 	r.meta = d.meta()
+	d.rejectOtherResults("content", "structuredContent", "isError")
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -144,7 +147,8 @@ func (r *CallToolResult) Content() []ContentBlock {
 	return append([]ContentBlock(nil), r.content...)
 }
 
-// StructuredContent returns the raw structuredContent value, or nil.
+// StructuredContent returns the raw structuredContent value, or nil. It
+// reaches the model, so detectors must scan it.
 func (r *CallToolResult) StructuredContent() []byte { return r.structured }
 
 // IsError reports whether the tool reported an execution error.
@@ -176,27 +180,37 @@ const (
 	ContentUnknown      ContentType = "unknown"
 )
 
-// ContentBlock is a view of one content block.
+// ContentBlock is a view of one content block. Everything in it is untrusted.
+//
+// Detectors must scan every text that can reach the model, not only Text: a
+// resource link carries Name, Title, Description and URI, an embedded resource
+// also Blob and URI, and images and audio Data. A member that the block's type
+// does not define (a text in an image block, any member of an unknown type) has
+// no accessor and is only in Object and Raw.
 type ContentBlock struct {
-	obj      Object
-	kind     ContentType
-	typeName string
-	text     string
-	data     string
-	mimeType string
-	uri      string
-	name     string
-	resource Object
-	hasText  bool
-	hasBlob  bool
-	blob     string
+	obj            Object
+	kind           ContentType
+	typeName       string
+	text           string
+	data           string
+	mimeType       string
+	uri            string
+	name           string
+	title          string
+	description    string
+	resource       Object
+	hasText        bool
+	hasBlob        bool
+	hasTitle       bool
+	hasDescription bool
+	blob           string
 }
 
 func decodeContentBlock(d *decoder) ContentBlock {
 	b := ContentBlock{obj: d.obj}
 	// The type decides which members are read below. A case variant of any
 	// other one is still rejected, so a peer cannot see a text the view missed.
-	d.known("text", "data", "mimeType", "uri", "name", "title", "description", "resource", "annotations", "_meta")
+	d.known("text", "data", "mimeType", "uri", "name", "title", "description", "resource", "annotations", "icons", "size", "_meta")
 	b.typeName, _ = d.str("type", true, wantString)
 	switch ContentType(b.typeName) {
 	case ContentText:
@@ -210,6 +224,8 @@ func decodeContentBlock(d *decoder) ContentBlock {
 		b.kind = ContentResourceLink
 		b.uri, _ = d.str("uri", true, wantString)
 		b.name, _ = d.str("name", true, wantString)
+		b.title, b.hasTitle = d.str("title", false, wantString)
+		b.description, b.hasDescription = d.str("description", false, wantString)
 		b.mimeType, _ = d.str("mimeType", false, wantString)
 	case ContentResource:
 		b.kind = ContentResource
@@ -229,7 +245,11 @@ func decodeContentBlock(d *decoder) ContentBlock {
 	default:
 		b.kind = ContentUnknown
 	}
-	d.object("annotations", false) // must be an object when present
+	if obj, ok := d.object("annotations", false); ok {
+		c := d.child("annotations", obj)
+		c.known("audience", "priority", "lastModified") // returned raw by Annotations
+		d.adopt(c)
+	}
 	return b
 }
 
@@ -257,6 +277,14 @@ func (b ContentBlock) URI() string { return b.uri }
 
 // Name returns the name of a resource link.
 func (b ContentBlock) Name() string { return b.name }
+
+// Title returns the display title of a resource link. It reaches the user or
+// the model, so detectors must scan it.
+func (b ContentBlock) Title() (string, bool) { return b.title, b.hasTitle }
+
+// Description returns the description of a resource link. It reaches the
+// model, so detectors must scan it.
+func (b ContentBlock) Description() (string, bool) { return b.description, b.hasDescription }
 
 // Resource returns the embedded resource object of a resource block.
 func (b ContentBlock) Resource() Object { return b.resource }
@@ -288,7 +316,8 @@ type InputRequiredResult struct {
 
 // DecodeInputRequiredResult decodes an input_required result. inputRequests
 // must be an object when present, requestState a string, and at least one
-// of them must be present.
+// of them must be present. A member of another type of result, such as content,
+// is an error: a legacy client ignores resultType and would show it.
 func DecodeInputRequiredResult(raw []byte) (*InputRequiredResult, error) {
 	d, err := root(raw, true)
 	if err != nil {
@@ -304,6 +333,7 @@ func DecodeInputRequiredResult(raw []byte) (*InputRequiredResult, error) {
 		d.fail("inputRequests", wantPresent)
 	}
 	r.meta = d.meta()
+	d.rejectOtherResults("inputRequests", "requestState")
 	if d.err != nil {
 		return nil, d.err
 	}

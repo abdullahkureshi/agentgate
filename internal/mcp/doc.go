@@ -11,8 +11,9 @@
 // request's _meta) and 2025-11-25 and 2025-06-18 ("legacy": initialize
 // handshake, version negotiated once per connection). The version table is
 // data ([Versions]); [Classify] and [ResolveProtocolVersion] tell the eras
-// apart, and [AcceptsVersion] checks a version together with its era. The parser stays stateless: the caller passes in the version a
-// legacy connection negotiated.
+// apart, and [AcceptsVersion] checks a version together with its era. The
+// parser stays stateless: the caller passes in the version a legacy connection
+// negotiated.
 //
 // # Views
 //
@@ -42,9 +43,17 @@
 // structuredContent, inputResponses, inputRequests and client capabilities)
 // are not restricted.
 //
+// A result has one meaning. Every result decoder rejects a resultType that is
+// unknown or not its own, and every member that the supported MCP revisions
+// define for another type of result (content in an input_required result, or
+// inputRequests beside content). A peer that tells results apart in another way
+// would otherwise use a member AgentGate never exposed.
+//
 // Views never decode base64 data, resolve URIs or validate JSON Schemas.
 // Content that reaches the model, such as instructions, tool descriptions,
-// content blocks and input requests, is exposed so detectors can scan it.
+// content blocks and input requests, is exposed so detectors can scan it. The
+// message and data of an error response from an upstream server are untrusted
+// in the same way; see jsonrpc.Error.
 //
 // The package imports only internal/proxy/jsonrpc and the standard library.
 package mcp

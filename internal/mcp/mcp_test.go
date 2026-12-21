@@ -30,7 +30,7 @@ const (
 	modernListResult  = `{"resultType":"complete","tools":[{"name":"write_file","inputSchema":{"type":"object"},"outputSchema":{"type":"object","properties":{"ok":{"type":"boolean"}}},"icons":[{"src":"https://example.test/w.png","sizes":["48x48"]}],"execution":{"taskSupport":"optional"},"_meta":{"com.example/k":"v"}}],"ttlMs":1500.5,"cacheScope":"private","x-unknown":{"keep":[1, 2]},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"srv","version":"3"}}}`
 	legacyCallParams  = `{"name":"read_file","arguments":{ "path" : "/w/x" }}`
 	modernCallParams  = `{"name":"read_file","arguments":{"path":"/w/x"},"_meta":` + modernMeta + `,"inputResponses":{"github_login":{"action":"accept","content":{"name":"octo"}}},"requestState":"eyJzIjoxfQ","task":{"ttl":1000}}`
-	allContentResult  = `{"content":[{"type":"text","text":"hello","annotations":{"audience":["user"],"priority":0.5}},{"type":"image","data":"aGk=","mimeType":"image/png"},{"type":"audio","data":"aGk=","mimeType":"audio/wav"},{"type":"resource_link","uri":"file:///w/x","name":"x","mimeType":"text/plain"},{"type":"resource","resource":{"uri":"file:///w/y","mimeType":"text/plain","text":"inner"}},{"type":"resource","resource":{"uri":"file:///w/z","blob":"AAE="}}],"structuredContent":{"ok":true},"isError":true}`
+	allContentResult  = `{"content":[{"type":"text","text":"hello","annotations":{"audience":["user"],"priority":0.5}},{"type":"image","data":"aGk=","mimeType":"image/png"},{"type":"audio","data":"aGk=","mimeType":"audio/wav"},{"type":"resource_link","uri":"file:///w/x","name":"x","title":"The X","description":"about x","mimeType":"text/plain"},{"type":"resource","resource":{"uri":"file:///w/y","mimeType":"text/plain","text":"inner"}},{"type":"resource","resource":{"uri":"file:///w/z","blob":"AAE="}}],"structuredContent":{"ok":true},"isError":true}`
 	inputRequiredJSON = `{"resultType":"input_required","inputRequests":{"github_login":{"method":"elicitation/create","params":{"mode":"form","message":"Please provide your GitHub username"}}},"requestState":"abc"}`
 )
 
@@ -157,6 +157,11 @@ func TestObject(t *testing.T) {
 	}
 	if _, err := o.With("k", []byte(`{"a":1,"a":2}`)); !errors.Is(err, ErrInvalidMember) {
 		t.Fatalf("With invalid = %v", err)
+	}
+	// Encoded, the invalid byte would become U+FFFD and duplicate that key.
+	fffd, _ := ParseObject([]byte(`{"\ufffd":1}`))
+	if o, err := fffd.With("\xff", []byte(`2`)); !errors.Is(err, ErrInvalidMember) {
+		t.Fatalf("With a key that is not UTF-8 = %s, %v", o.Raw(), err)
 	}
 	// The input buffer may be reused by the caller after parsing.
 	for i := range in {
@@ -463,6 +468,65 @@ func TestRequestMeta(t *testing.T) {
 	}
 }
 
+// TestMetaTokens checks the type of progressToken and subscriptionId: a
+// string or an integer, by the same rules as a message ID.
+func TestMetaTokens(t *testing.T) {
+	for _, key := range []string{MetaProgressToken, MetaSubscriptionID} {
+		get := func(m Meta) ([]byte, bool) {
+			if key == MetaProgressToken {
+				return m.ProgressToken()
+			}
+			return m.SubscriptionID()
+		}
+		for _, v := range []string{`"s"`, `""`, `"\u0031"`, `0`, `7`, `-7`, `9007199254740993`} {
+			m, err := DecodeRequestMeta([]byte(`{"_meta":{"` + key + `": ` + v + ` }}`))
+			if got, ok := get(m); err != nil || !ok || string(got) != v {
+				t.Fatalf("%s %s = %s, %v", key, v, got, err)
+			}
+		}
+		for _, v := range []string{`null`, `true`, `{"a":1}`, `[1]`, `1.5`, `1e3`, `1.0`, `-0`, strings.Repeat("9", 21)} {
+			m, err := DecodeRequestMeta([]byte(`{"_meta":{"` + key + `":` + v + `}}`))
+			if _, ok := get(m); ok || !errors.Is(err, jsonrpc.ErrInvalidParams) {
+				t.Fatalf("%s %s: %v", key, v, err)
+			}
+		}
+		m, err := DecodeRequestMeta([]byte(`{"_meta":{}}`))
+		if _, ok := get(m); ok || err != nil {
+			t.Fatalf("absent %s: %v", key, err)
+		}
+	}
+}
+
+// TestUnsupportedVersionNeverOffersTheRefusedOne covers a supported version
+// in a message of the other era: offering it again would make a client that
+// picks a version from the list retry without end.
+func TestUnsupportedVersionNeverOffersTheRefusedOne(t *testing.T) {
+	const all = `["2026-07-28","2025-11-25","2025-06-18"]`
+	const modern, legacy = `["2026-07-28"]`, `["2025-11-25","2025-06-18"]`
+	for _, c := range []struct {
+		refuse    func(string) *jsonrpc.Error
+		requested string
+		supported string
+	}{
+		{UnsupportedProtocolVersionError, "2025-06-18", modern},
+		{UnsupportedProtocolVersionError, "2025-11-25", modern},
+		{UnsupportedProtocolVersionError, "2025-03-26", all},
+		{UnsupportedProtocolVersionError, "2099-01-01", all},
+		{LegacyUnsupportedProtocolVersionError, "2026-07-28", legacy},
+		{LegacyUnsupportedProtocolVersionError, "2024-11-05", all},
+		{LegacyUnsupportedProtocolVersionError, "\n", all},
+	} {
+		requested := c.requested
+		if requested == "\n" {
+			requested = "invalid"
+		}
+		want := `{"supported":` + c.supported + `,"requested":"` + requested + `"}`
+		if got := string(c.refuse(c.requested).Data); got != want {
+			t.Errorf("refusing %q: data = %s\nwant %s", c.requested, got, want)
+		}
+	}
+}
+
 func TestClassifyAndResolve(t *testing.T) {
 	cases := []struct {
 		method, params, negotiated string
@@ -535,6 +599,15 @@ func TestCallToolResult(t *testing.T) {
 	if c[3].Type() != ContentResourceLink || c[3].URI() != "file:///w/x" || c[3].Name() != "x" || c[3].MimeType() != "text/plain" {
 		t.Fatalf("resource_link = %+v", c[3])
 	}
+	if s, ok := c[3].Title(); !ok || s != "The X" {
+		t.Fatalf("link title = %q", s)
+	}
+	if s, ok := c[3].Description(); !ok || s != "about x" {
+		t.Fatalf("link description = %q", s)
+	}
+	if _, ok := c[0].Title(); ok {
+		t.Fatal("title on a text block")
+	}
 	if s, ok := c[4].Text(); c[4].Type() != ContentResource || !ok || s != "inner" || c[4].URI() != "file:///w/y" || !c[4].Resource().Has("uri") {
 		t.Fatalf("resource text = %+v", c[4])
 	}
@@ -574,8 +647,9 @@ func TestCallToolResult(t *testing.T) {
 	if rt, _ := PeekResultType([]byte(allContentResult)); rt != ResultComplete {
 		t.Fatal("PeekResultType default")
 	}
-	if rt, _ := PeekResultType([]byte(`{"resultType":"future_kind"}`)); rt != "future_kind" {
-		t.Fatal("PeekResultType unknown value")
+	// MCP: a value the receiver does not recognise is invalid.
+	if rt, err := PeekResultType([]byte(`{"resultType":"future_kind"}`)); rt != "" || !errors.Is(err, ErrInvalidResult) {
+		t.Fatalf("PeekResultType unknown value = %q, %v", rt, err)
 	}
 	if _, err := PeekResultType([]byte(`{"resultType":1}`)); !errors.Is(err, ErrInvalidResult) {
 		t.Fatal("PeekResultType bad type")
@@ -702,6 +776,20 @@ func invalidCases() []invalidCase {
 		{"discover/instructions", discR, `{"supportedVersions":[],"capabilities":{},"ttlMs":5,"cacheScope":"public","instructions":false}`, `invalid result: "instructions" must be a string`},
 		{"discover/resultType", discR, `{"resultType":"","supportedVersions":[],"capabilities":{},"ttlMs":5,"cacheScope":"public"}`, `invalid result: "resultType" must be a non-empty string`},
 		{"input/complete", inR, `{"requestState":"x"}`, `invalid result: "resultType" must be "input_required"`},
+		{"call/unknown-type", callR, `{"resultType":"future","content":[]}`, `invalid result: "resultType" must be "complete" or "input_required"`},
+		{"call/foreign", callR, `{"content":[],"inputRequests":{}}`, `invalid result: "inputRequests" must be absent from this type of result`},
+		{"call/foreign-task", callR, `{"content":[],"task":{"taskId":"t"}}`, `invalid result: "task" must be absent from this type of result`},
+		{"list/foreign", listR, `{"tools":[],"content":[]}`, `invalid result: "content" must be absent from this type of result`},
+		{"initR/foreign", initR, `{"protocolVersion":"v","capabilities":{},"serverInfo":{"name":"s","version":"1"},"supportedVersions":[]}`, `invalid result: "supportedVersions" must be absent from this type of result`},
+		{"discover/foreign", discR, `{"supportedVersions":[],"capabilities":{},"ttlMs":0,"cacheScope":"public","serverInfo":{}}`, `invalid result: "serverInfo" must be absent from this type of result`},
+		{"input/foreign", inR, `{"resultType":"input_required","inputRequests":{},"content":[{"type":"text","text":"x"}]}`, `invalid result: "content" must be absent from this type of result`},
+		{"input/foreign-variant", inR, `{"resultType":"input_required","inputRequests":{},"Content":[]}`, `invalid result: "content" must be spelled exactly, without case variants`},
+		{"call/audience-variant", callR, `{"content":[{"type":"text","text":"x","annotations":{"audience":["user"],"Audience":["assistant"]}}]}`, `invalid result: "content[0].annotations.audience" must be spelled exactly, without case variants`},
+		{"call/task-variant", call, `{"name":"x","Task":{}}`, `invalid params: "task" must be spelled exactly, without case variants`},
+		{"call/link-title", callR, `{"content":[{"type":"resource_link","uri":"u","name":"n","title":1}]}`, `invalid result: "content[0].title" must be a string`},
+		{"call/link-description", callR, `{"content":[{"type":"resource_link","uri":"u","name":"n","description":[]}]}`, `invalid result: "content[0].description" must be a string`},
+		{"meta/progressToken", call, `{"name":"x","_meta":{"progressToken":{"a":1}}}`, `invalid params: "_meta.progressToken" must be a string or an integer`},
+		{"meta/subscriptionId", callR, `{"content":[],"_meta":{"io.modelcontextprotocol/subscriptionId":[1]}}`, `invalid result: "_meta.io.modelcontextprotocol/subscriptionId" must be a string or an integer`},
 		{"input/empty", inR, `{"resultType":"input_required"}`, `invalid result: "inputRequests" must be present`},
 		{"input/requests", inR, `{"resultType":"input_required","inputRequests":[]}`, `invalid result: "inputRequests" must be an object`},
 		{"input/state", inR, `{"resultType":"input_required","requestState":1}`, `invalid result: "requestState" must be a string`},
@@ -734,7 +822,7 @@ func TestInvalidViews(t *testing.T) {
 var viewMessage = regexp.MustCompile(`^(invalid params: params must be an object|invalid result: result must be an object|invalid (params|result): "[A-Za-z_./\[\]0-9]+" must be (` + strings.Join([]string{
 	wantString, wantNonEmpty, wantVersion, wantObject, wantArray, wantObjectArray, wantStringArray, wantBool,
 	wantNonNegative, regexp.QuoteMeta(wantCacheScope), regexp.QuoteMeta(wantComplete), regexp.QuoteMeta(wantInputRequired),
-	wantPresent, wantExactName, regexp.QuoteMeta(wantTextOrBlob),
+	wantPresent, wantAbsent, regexp.QuoteMeta(wantResultType), wantStringOrInt, wantExactName, regexp.QuoteMeta(wantTextOrBlob),
 }, "|") + `))$`)
 
 // fieldNames are the only member names a view error may mention.
@@ -748,7 +836,12 @@ func init() {
 		"idempotentHint", "openWorldHint", "nextCursor", "ttlMs", "cacheScope", "content", "isError", "type",
 		"text", "data", "mimeType", "uri", "resource", "blob", "supportedVersions", "inputRequests",
 		"reservedMetaKey", MetaTraceparent, MetaTracestate, MetaBaggage, MetaProgressToken, "structuredContent",
+		"audience", "priority", "lastModified", "task", "icons", "execution", "size",
+		"completions", "experimental", "extensions", "logging", "prompts", "resources", "tasks",
 	} {
+		fieldNames[n] = true
+	}
+	for _, n := range allResultNames() {
 		fieldNames[n] = true
 	}
 }

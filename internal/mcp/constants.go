@@ -54,26 +54,39 @@ const unsupportedVersionMessage = "unsupported protocol version"
 // whose protocol version AgentGate does not support: code -32022 with
 // data {"supported":[...],"requested":"..."}.
 //
+// supported lists every supported revision, except when requested is one of
+// them and was refused because the message belongs to the other era: then it
+// lists the revisions of the message's era only. Clients pick a version from
+// the list and retry, so it must never offer the one just refused. Call this
+// only for a version that AcceptsVersion refused.
+//
 // requested comes from the client. It is cut to MaxVersionBytes and
 // replaced by "invalid" when it holds anything but printable ASCII, so the
 // error never carries arbitrary input.
 func UnsupportedProtocolVersionError(requested string) *jsonrpc.Error {
-	return jsonrpc.NewError(CodeUnsupportedProtocolVersion, unsupportedVersionMessage, versionData(requested))
+	return jsonrpc.NewError(CodeUnsupportedProtocolVersion, unsupportedVersionMessage, versionData(requested, EraModern))
 }
 
 // LegacyUnsupportedProtocolVersionError returns the legacy-era form of the
 // same error, used for initialize: code -32602 with the same data.
 func LegacyUnsupportedProtocolVersionError(requested string) *jsonrpc.Error {
-	return jsonrpc.NewError(jsonrpc.CodeInvalidParams, unsupportedVersionMessage, versionData(requested))
+	return jsonrpc.NewError(jsonrpc.CodeInvalidParams, unsupportedVersionMessage, versionData(requested, EraLegacy))
 }
 
-func versionData(requested string) json.RawMessage {
+// versionData builds the error data for a message of the given era.
+func versionData(requested string, era Era) json.RawMessage {
+	refused, _ := lookup(requested)
 	out := []byte(`{"supported":[`)
-	for i, v := range SupportedVersions() {
-		if i > 0 {
+	first := true
+	for _, v := range versions {
+		if !v.Supported || (refused.Supported && v.Era != era) {
+			continue
+		}
+		if !first {
 			out = append(out, ',')
 		}
-		out = jsonrpc.AppendQuoted(out, v)
+		first = false
+		out = jsonrpc.AppendQuoted(out, v.Version)
 	}
 	out = append(out, `],"requested":`...)
 	out = jsonrpc.AppendQuoted(out, sanitizeVersion(requested))

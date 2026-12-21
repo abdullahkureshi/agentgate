@@ -5,13 +5,14 @@ package mcp
 import (
 	"bytes"
 	"errors"
+	"unicode/utf8"
 
 	"github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc"
 )
 
 // ErrInvalidMember is returned by Object.With for a value that is not one
-// strict JSON value.
-var ErrInvalidMember = errors.New("mcp: member value is not valid JSON")
+// strict JSON value or a key that is not valid UTF-8.
+var ErrInvalidMember = errors.New("mcp: member is not valid JSON")
 
 // Object is a JSON object with its members in input order and their values
 // exactly as received. The zero value is the empty object.
@@ -57,9 +58,14 @@ func (o Object) Keys() []string {
 	return out
 }
 
-// Get returns the raw value of the member named key (case-sensitive). It does
-// not report case variants of key; the decoders reject those for the members
-// they recognise.
+// Get returns the raw value of the member named key, spelled exactly like that.
+//
+// Get does NOT check for case variants: with {"task":1,"Task":2} it returns 1
+// and says nothing about the other member, which a peer that ignores case would
+// use. The decoders reject variants of the members they recognise. A stage that
+// acts on any other member must read it through a decoder in this package,
+// not through Get. Get cannot do the check itself, because an Object also holds
+// free-form values in which "a" and "A" are different, valid names.
 func (o Object) Get(key string) ([]byte, bool) {
 	for _, m := range o.members {
 		if m.Key == key {
@@ -77,9 +83,11 @@ func (o Object) Has(key string) bool {
 
 // With returns a copy of o with the member named key set to value: replaced
 // in place when present, appended otherwise. o is unchanged and the other
-// members stay byte-exact. value must be one strict JSON value.
+// members stay byte-exact. value must be one strict JSON value and key valid
+// UTF-8: an invalid byte would be written as U+FFFD, which another member may
+// already be named.
 func (o Object) With(key string, value []byte) (Object, error) {
-	if jsonrpc.Valid(value, 0) != nil {
+	if !utf8.ValidString(key) || jsonrpc.Valid(value, 0) != nil {
 		return Object{}, ErrInvalidMember
 	}
 	v := bytes.TrimSpace(bytes.Clone(value))
@@ -106,7 +114,9 @@ func (o Object) Raw() []byte {
 }
 
 // MarshalJSON writes the members in order as a compact object. Member names
-// and values are written exactly as received.
+// and values are written exactly as received. json.Marshal does not keep them
+// so: it compacts and HTML-escapes what this method returns. Use Raw for the
+// bytes to forward.
 func (o Object) MarshalJSON() ([]byte, error) {
 	n := 2
 	for _, m := range o.members {

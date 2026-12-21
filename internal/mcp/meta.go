@@ -71,10 +71,11 @@ func (m Meta) Tracestate() (string, bool) { return m.tracestate, m.has&hasTraces
 // Baggage returns the W3C baggage key.
 func (m Meta) Baggage() (string, bool) { return m.baggage, m.has&hasBaggage != 0 }
 
-// ProgressToken returns the raw progressToken (a string or a number).
+// ProgressToken returns the raw progressToken, a string or an integer.
 func (m Meta) ProgressToken() ([]byte, bool) { return m.obj.Get(MetaProgressToken) }
 
-// SubscriptionID returns the raw io.modelcontextprotocol/subscriptionId.
+// SubscriptionID returns the raw io.modelcontextprotocol/subscriptionId, a
+// string or an integer: the ID of the subscriptions/listen request.
 func (m Meta) SubscriptionID() ([]byte, bool) { return m.obj.Get(MetaSubscriptionID) }
 
 // meta decodes the optional _meta member of d and type-checks the reserved
@@ -86,7 +87,8 @@ func (d *decoder) meta() Meta {
 	}
 	c := d.child("_meta", obj)
 	m := Meta{obj: obj}
-	c.known(MetaProgressToken, MetaSubscriptionID) // read raw, by the accessors
+	c.idToken(MetaProgressToken) // returned raw by the accessors
+	c.idToken(MetaSubscriptionID)
 	if v, ok := c.str(MetaProtocolVersion, false, wantVersion); ok {
 		m.protocolVersion, m.has = v, m.has|hasProtocolVersion
 	}

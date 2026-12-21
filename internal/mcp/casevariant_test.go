@@ -25,14 +25,16 @@ type level struct {
 }
 
 var (
-	implementationNames = []string{"name", "version", "title", "description", "websiteUrl"}
+	implementationNames = []string{"name", "version", "title", "description", "websiteUrl", "icons"}
 	metaNames           = []string{
 		MetaProtocolVersion, MetaClientCapabilities, MetaClientInfo, MetaServerInfo, MetaLogLevel,
 		MetaSubscriptionID, MetaProgressToken, MetaTraceparent, MetaTracestate, MetaBaggage,
 	}
-	toolNames       = []string{"name", "title", "description", "inputSchema", "outputSchema", "annotations", "_meta"}
+	toolNames       = []string{"name", "title", "description", "inputSchema", "outputSchema", "annotations", "icons", "execution", "_meta"}
 	annotationNames = []string{"title", "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
-	contentNames    = []string{"type", "text", "data", "mimeType", "uri", "name", "title", "description", "resource", "annotations", "_meta"}
+	contentNames    = []string{"type", "text", "data", "mimeType", "uri", "name", "title", "description", "resource", "annotations", "icons", "size", "_meta"}
+	audienceNames   = []string{"audience", "priority", "lastModified"}
+	capabilityNames = []string{"tools", "completions", "experimental", "extensions", "logging", "prompts", "resources", "tasks"}
 	resourceNames   = []string{"uri", "mimeType", "text", "blob", "_meta"}
 )
 
@@ -51,7 +53,7 @@ func metaLevels(prefix string, m Meta) []level {
 }
 
 func capabilityLevels(t testing.TB, c capabilities) []level {
-	out := []level{{"capabilities", c.Capabilities(), []string{"tools"}}}
+	out := []level{{"capabilities", c.Capabilities(), capabilityNames}}
 	if raw, ok := c.Capabilities().Get("tools"); ok {
 		tools, err := ParseObject(raw)
 		if err != nil {
@@ -66,24 +68,27 @@ func capabilityLevels(t testing.TB, c capabilities) []level {
 func viewLevels(t testing.TB, v rawView) []level {
 	t.Helper()
 	root := func(names ...string) []level { return []level{{"root", v.Object(), names}} }
+	// Every result view knows the members of every result type: its own, and
+	// those it must reject.
+	result := func() []level { return root(append(allResultNames(), "resultType", "_meta")...) }
 	switch v := v.(type) {
 	case *InitializeParams:
 		out := append(root("protocolVersion", "capabilities", "clientInfo", "_meta"),
 			level{"clientInfo", v.ClientInfo().Object(), implementationNames})
 		return append(out, metaLevels("", v.Meta())...)
 	case *InitializeResult:
-		out := append(root("resultType", "protocolVersion", "capabilities", "serverInfo", "instructions", "_meta"),
+		out := append(result(),
 			level{"serverInfo", v.ServerInfo().Object(), implementationNames})
 		return append(append(out, capabilityLevels(t, v.capabilities)...), metaLevels("", v.Meta())...)
 	case *DiscoverParams:
 		return append(root("_meta"), metaLevels("", v.Meta())...)
 	case *DiscoverResult:
-		out := root("resultType", "supportedVersions", "capabilities", "ttlMs", "cacheScope", "instructions", "_meta")
+		out := result()
 		return append(append(out, capabilityLevels(t, v.capabilities)...), metaLevels("", v.Meta())...)
 	case *ListToolsParams:
 		return append(root("cursor", "_meta"), metaLevels("", v.Meta())...)
 	case *ListToolsResult:
-		out := append(root("resultType", "tools", "nextCursor", "ttlMs", "cacheScope", "_meta"), metaLevels("", v.Meta())...)
+		out := append(result(), metaLevels("", v.Meta())...)
 		for i, tl := range v.Tools() {
 			prefix := "tools[" + strconv.Itoa(i) + "]"
 			out = append(out, level{prefix, tl.Object(), toolNames})
@@ -94,19 +99,26 @@ func viewLevels(t testing.TB, v rawView) []level {
 		}
 		return out
 	case *CallToolParams:
-		return append(root("name", "arguments", "inputResponses", "requestState", "_meta"), metaLevels("", v.Meta())...)
+		return append(root("name", "arguments", "inputResponses", "requestState", "task", "_meta"), metaLevels("", v.Meta())...)
 	case *CallToolResult:
-		out := append(root("resultType", "content", "structuredContent", "isError", "_meta"), metaLevels("", v.Meta())...)
+		out := append(result(), metaLevels("", v.Meta())...)
 		for i, b := range v.Content() {
 			prefix := "content[" + strconv.Itoa(i) + "]"
 			out = append(out, level{prefix, b.Object(), contentNames})
+			if raw := b.Annotations(); raw != nil {
+				a, err := ParseObject(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, level{prefix + ".annotations", a, audienceNames})
+			}
 			if b.Type() == ContentResource {
 				out = append(out, level{prefix + ".resource", b.Resource(), resourceNames})
 			}
 		}
 		return out
 	case *InputRequiredResult:
-		return append(root("resultType", "inputRequests", "requestState", "_meta"), metaLevels("", v.Meta())...)
+		return append(result(), metaLevels("", v.Meta())...)
 	default:
 		t.Fatalf("no levels for %T", v)
 		return nil

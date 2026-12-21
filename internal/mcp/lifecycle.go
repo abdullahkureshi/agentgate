@@ -2,10 +2,15 @@
 
 package mcp
 
-import "github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc"
+import (
+	"slices"
+
+	"github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc"
+)
 
 // ResultType is the resultType member of a result. A legacy result without
-// it is ResultComplete. Other values are kept as received.
+// it is ResultComplete. MCP makes any value the receiver does not recognise
+// invalid, so the decoders accept only the values below.
 type ResultType string
 
 // Known result types.
@@ -23,13 +28,55 @@ const (
 	CachePrivate CacheScope = "private"
 )
 
-// resultType reads resultType; absent means complete.
+// resultType reads resultType; absent means complete, and an unknown value is
+// an error.
 func (d *decoder) resultType() ResultType {
 	v, ok := d.str("resultType", false, wantNonEmpty)
 	if !ok {
 		return ResultComplete
 	}
-	return ResultType(v)
+	rt := ResultType(v)
+	if rt != ResultComplete && rt != ResultInputRequired {
+		d.fail("resultType", wantResultType)
+	}
+	return rt
+}
+
+// resultMembers lists the members that the server results of the supported MCP
+// revisions define, except resultType and _meta, which every result has.
+// The source is the JSON Schema of each revision.
+var resultMembers = [...]string{
+	"protocolVersion", "serverInfo", // initialize
+	"supportedVersions",            // server/discover
+	"capabilities", "instructions", // initialize and server/discover
+	"tools", "prompts", "resources", "resourceTemplates", "nextCursor", // lists
+	"ttlMs", "cacheScope", // cacheable results
+	"content", "structuredContent", "isError", // tools/call
+	"inputRequests", "requestState", // input_required
+	"description", "messages", // prompts/get
+	"contents",   // resources/read
+	"completion", // completion/complete
+	// Tasks (2025-11-25).
+	"task", "tasks", "taskId", "status", "statusMessage", "createdAt", "lastUpdatedAt", "ttl", "pollInterval",
+}
+
+// rejectOtherResults fails when the result holds a member, in any spelling,
+// that belongs to another type of result. own lists the members of this type.
+//
+// Peers do not all pick the type of a result in the same way: a legacy client
+// ignores resultType, and others go by the members they find. Without this
+// check a server could send an input_required result with a content member that
+// no view exposes and such a client shows to the model. Members that no
+// result defines are extensions and stay legal.
+func (d *decoder) rejectOtherResults(own ...string) {
+	for _, key := range resultMembers {
+		if slices.Contains(own, key) {
+			continue
+		}
+		if _, ok := d.get(key); ok {
+			d.fail(key, wantAbsent)
+		}
+	}
 }
 
 // requireComplete fails unless the result type is complete.
@@ -93,6 +140,7 @@ func (d *decoder) serverCapabilities() capabilities {
 	}
 	c := capabilities{obj: obj}
 	cd := d.child("capabilities", obj)
+	cd.known("completions", "experimental", "extensions", "logging", "prompts", "resources", "tasks")
 	if tools, ok := cd.object("tools", false); ok {
 		c.hasTools = true
 		td := cd.child("tools", tools)
@@ -178,6 +226,7 @@ func DecodeInitializeResult(raw []byte) (*InitializeResult, error) {
 	r.serverInfo, _ = d.implementation("serverInfo", true)
 	r.instructions, r.hasInstructions = d.str("instructions", false, wantString)
 	r.meta = d.meta()
+	d.rejectOtherResults("protocolVersion", "capabilities", "serverInfo", "instructions")
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -275,6 +324,7 @@ func DecodeDiscoverResult(raw []byte) (*DiscoverResult, error) {
 	r.cache = d.cache(true)
 	r.instructions, r.hasInstructions = d.str("instructions", false, wantString)
 	r.meta = d.meta()
+	d.rejectOtherResults("supportedVersions", "capabilities", "instructions", "ttlMs", "cacheScope")
 	if d.err != nil {
 		return nil, d.err
 	}

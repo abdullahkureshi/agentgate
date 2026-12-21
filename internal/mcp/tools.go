@@ -83,6 +83,7 @@ func DecodeListToolsResult(raw []byte) (*ListToolsResult, error) {
 	r.nextCursor, r.hasNextCursor = d.str("nextCursor", false, wantString)
 	r.cache = d.cache(false)
 	r.meta = d.meta()
+	d.rejectOtherResults("tools", "nextCursor", "ttlMs", "cacheScope")
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -140,6 +141,7 @@ func (a *ToolAnnotations) Object() Object { return a.obj }
 
 func decodeTool(d *decoder) Tool {
 	t := Tool{obj: d.obj}
+	d.known("icons", "execution")
 	t.name, _ = d.str("name", true, wantNonEmpty)
 	t.title, t.hasTitle = d.str("title", false, wantString)
 	t.description, t.hasDescription = d.str("description", false, wantString)
@@ -186,8 +188,8 @@ func (t Tool) Annotations() *ToolAnnotations { return t.annotations }
 // Meta returns the tool's _meta object.
 func (t Tool) Meta() Meta { return t.meta }
 
-// Object returns all members, including unknown ones such as icons and
-// execution.
+// Object returns all members, including those without an accessor such as
+// icons and execution.
 func (t Tool) Object() Object { return t.obj }
 
 // Raw returns the tool definition exactly as received.

@@ -43,6 +43,9 @@ const (
 	wantComplete       = `"complete"`
 	wantInputRequired  = `"input_required"`
 	wantPresent        = "present"
+	wantAbsent         = "absent from this type of result"
+	wantResultType     = `"complete" or "input_required"`
+	wantStringOrInt    = "a string or an integer"
 	wantExactName      = "spelled exactly, without case variants"
 	wantTextOrBlob     = `exactly one of "text" or "blob"`
 	msgParamsNotObject = "invalid params: params must be an object"
@@ -127,6 +130,13 @@ func (d *decoder) get(key string) ([]byte, bool) {
 func (d *decoder) known(keys ...string) {
 	for _, key := range keys {
 		d.get(key)
+	}
+}
+
+// idToken checks that the optional member key is a string or an integer.
+func (d *decoder) idToken(key string) {
+	if v, ok := d.get(key); ok && !jsonrpc.ValidIDToken(v) {
+		d.fail(key, wantStringOrInt)
 	}
 }
 
@@ -239,8 +249,8 @@ func (d *decoder) implementation(key string, required bool) (Implementation, boo
 }
 
 // Implementation describes a client or server: name, title, version and
-// the optional description and website. Unknown members such as icons are
-// kept in Object.
+// the optional description and website. Other members such as icons are kept
+// in Object.
 type Implementation struct {
 	Name        string
 	Title       string
@@ -255,6 +265,7 @@ func (i Implementation) Object() Object { return i.obj }
 
 func decodeImplementation(d *decoder) Implementation {
 	impl := Implementation{obj: d.obj}
+	d.known("icons")
 	impl.Name, _ = d.str("name", true, wantString)
 	impl.Version, _ = d.str("version", true, wantString)
 	impl.Title, _ = d.str("title", false, wantString)

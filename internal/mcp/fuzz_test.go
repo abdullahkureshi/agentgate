@@ -53,7 +53,9 @@ func viewDecoders() []viewDecoder {
 // panic; the input is not modified; every error is of the documented type
 // with an allowlisted message; every decoded view keeps the input bytes and
 // its members survive re-encoding; a case-insensitive encoding/json peer reads
-// the same recognised members; Classify agrees with ResolveProtocolVersion.
+// the same recognised members; at most one result decoder accepts an input, and
+// an accepted result holds no member that another one would expose; Classify
+// agrees with ResolveProtocolVersion.
 func FuzzViews(f *testing.F) {
 	for _, s := range []string{
 		legacyInitParams, legacyInitResult, modernDiscoverRP, discoverResult,
@@ -69,11 +71,15 @@ func FuzzViews(f *testing.F) {
 	} {
 		f.Add([]byte(s))
 	}
+	for _, s := range hiddenContentInputs(`[{"type":"text","text":"hidden"}]`) {
+		f.Add([]byte(s))
+	}
 	for _, c := range invalidCases() {
 		f.Add([]byte(c.input))
 	}
 	f.Fuzz(func(t *testing.T, in []byte) {
 		orig := bytes.Clone(in)
+		meaning := ""
 		for _, d := range viewDecoders() {
 			v, err := d.decode(in)
 			if err != nil {
@@ -85,6 +91,13 @@ func FuzzViews(f *testing.F) {
 			}
 			checkReencode(t, d.name, v.Object())
 			assertPeerAgrees(t, v)
+			if strings.HasSuffix(d.name, "Result") {
+				if meaning != "" {
+					t.Fatalf("%s and %s both accept %s", meaning, d.name, in)
+				}
+				meaning = d.name
+				assertOneMeaning(t, d.name, v)
+			}
 		}
 		for _, method := range []string{MethodToolsCall, MethodInitialize} {
 			v, era, err := ResolveProtocolVersion(method, in, "")
