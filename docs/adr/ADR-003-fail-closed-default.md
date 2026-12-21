@@ -16,7 +16,7 @@ Things that can fail on the data path:
 | Failure | Examples |
 | --- | --- |
 | Configuration | Invalid `gateway.yaml`, missing secret environment variable, unreadable pin file |
-| Policy | No bundle loaded, evaluation error, undefined decision |
+| Policy | No bundle loaded |
 | Required detector | Rule pack failed to load, PII sidecar down or timed out when PII is required |
 | Call content or policy logic | Normaliser or decoder fails on the payload (invalid UTF-8, broken base64, nesting too deep), a value over a detector's input limit, a Rego evaluation or conflict error, an undefined policy decision |
 | Optional detector | ML sidecar timeout when the ML layer is marked optional |

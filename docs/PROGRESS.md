@@ -3,3 +3,5 @@
 One line per finished task: `YYYY-MM-DD | T-xx | DONE | <PR link> | <one-line summary>`
 
 2026-12-16 | T-00 | DONE | https://github.com/abdullahkureshi/agentgate/pull/1 | Repository bootstrap, CLI skeleton and CI
+2026-12-16 | T-01 | DONE | https://github.com/abdullahkureshi/agentgate/pull/2 | Architecture overview and ADR-001 to ADR-004
+2026-12-21 | T-03 | DONE | https://github.com/abdullahkureshi/agentgate/pull/3 | Configuration loading and validation
