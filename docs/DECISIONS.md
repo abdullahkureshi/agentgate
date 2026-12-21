@@ -217,9 +217,28 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
   - request IDs are strings or integers of at most 20 digits; `null`, fractions, exponents and `-0` are rejected. The ID token is kept exactly as received;
   - every batch is parsed, then rejected with a single -32600 and a null ID, because no supported MCP revision has batching;
   - an error response without an `id` is read as `id: null`, which the MCP schema allows;
-  - unknown envelope members are dropped; unknown members inside `params` and `result` are kept byte-exact;
+  - unknown envelope members are dropped; unknown members inside `params` and `result` are kept byte-exact (narrowed on 2026-12-21, see below);
   - `"arguments": null` and a non-object `inputResponses` are -32602;
   - `inputSchema.type` is not checked by the parser; schema checks belong to T-09 and T-16.
 - **Reason:** if the gateway reads a message differently from the server behind it, an attacker can show policy one call and execute another. Rejecting ambiguous input closes that gap and fails closed.
 - **Consequence:** the views validate their input again instead of trusting the caller, so a `tools/call` is scanned twice. On a laptop (i5-13420H), parsing plus decoding 64 KiB takes about 0.2 ms for one long string and about 0.9 ms for a thousand small objects, against a 0.5 ms target. Skipping the second pass for already parsed messages is a possible optimisation.
 - **Alternatives:** `encoding/json` with struct tags (silently keeps the last duplicate key, matches names case-insensitively and replaces invalid UTF-8); forwarding a re-serialised message (changes bytes that clients and servers may depend on).
+
+## 2026-12-21 | T-02 | Case variants of recognised members are rejected
+
+- **Decision:** wherever a view in `internal/mcp` reads named members (params, results, `_meta`, client and server info, server capabilities, tools, tool annotations, content blocks, embedded resources), a member whose name differs from a recognised one but is equal under Unicode simple case folding is an error: -32602 for params, an invalid result otherwise. The error names the recognised member, never the variant. One accessor that all views use makes the check, so new views get it by default. Free-form values (`arguments`, JSON Schemas, `structuredContent`, `inputResponses`, `inputRequests`, client capabilities) are not restricted. All other unknown members are still kept.
+- **Reason:** `{"name":"read_file","Name":"delete_all"}` was inspected as `read_file`, but a peer that matches names case-insensitively (Go's `encoding/json` does) runs `delete_all`. The same trick hid arguments, result text and tool descriptions. ASCII case is not enough: `encoding/json` also reads `argument\u017f` (long s) as `arguments`.
+- **Known limit:** peers that normalise names in other ways, for example by ignoring underscores, are not covered.
+- **Alternatives:** drop unknown members (loses extensions); rewrite the message from the view (changes bytes that peers may depend on); let the last variant win (peers do not agree on which one wins).
+
+## 2026-12-21 | T-02 | Encoded messages are always one line
+
+- **Decision:** `jsonrpc.Encode`, `EncodeBatch` and `BatchResponse` replace every raw CR and LF with one space, for every transport. All other bytes of IDs, `params`, `result` and `error.data` stay as received.
+- **Reason:** MCP's stdio transport frames messages by newline, but JSON allows line breaks between tokens. A single HTTP request could hold a second `tools/call` on a line of its own, which a stdio server would run without inspection. In valid JSON a raw CR or LF is only ever whitespace between tokens (inside strings it must be escaped), so the value and the length do not change.
+- **Alternatives:** reject messages with line breaks (breaks clients that send formatted JSON over HTTP); a separate encoder for stdio (easy to forget, and the failure is a policy bypass); compact the JSON (changes more bytes for no extra safety).
+
+## 2026-12-21 | T-02 | A protocol version is accepted only in its own era
+
+- **Decision:** `mcp.AcceptsVersion(version, era)` is the only version check; there is no function that checks a version alone. It needs a supported revision whose era is the era of the message. `initialize` counts as legacy even when its params are malformed.
+- **Reason:** `_meta` can name 2025-06-18 and `initialize` can request 2026-07-28. Both are supported revisions, but accepting them there would run a message under the rules of the wrong era.
+- **Alternatives:** document that callers must compare eras themselves (easy to miss in T-04 and T-06).
