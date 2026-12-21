@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,9 +77,7 @@ func validateSemantics(c *Config, now time.Time, errs *errorList) {
 	}
 	validateUpstreams(c.Upstreams, errs)
 	if c.Policy != nil {
-		if hasCredentials(c.Policy.Bundle) {
-			errs.add([]string{"policy", "bundle"}, "must not contain credentials; use a credential helper or a local path")
-		}
+		validateBundle(c.Policy.Bundle, errs)
 	}
 	validateDetectors(&c.Detectors, errs)
 	if c.Approvals != nil {
@@ -90,6 +89,11 @@ func validateSemantics(c *Config, now time.Time, errs *errorList) {
 				"must be longer than approvals.timeout_seconds (%d), or a held call times out before its approval does",
 				c.Approvals.TimeoutSeconds))
 		}
+	}
+	// Without a primary sink the pipeline refuses to start (ADR-004). T-07
+	// extends this check when it adds the file sink.
+	if !slices.Contains(c.Audit.Sinks, DefaultAuditSink) {
+		errs.add([]string{"audit", "sinks"}, `must include "stdout", the primary audit sink; the other sinks only export events`)
 	}
 	validateFailOpen(c.FailOpen, now, errs)
 }
@@ -104,8 +108,12 @@ func validateListen(listen string, errs *errorList) {
 	if strings.ContainsFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		errs.add(path, "host must not contain spaces")
 	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
+	if strings.Contains(host, "/") {
+		errs.add(path, `host must not contain "/"`)
+	}
+	// ParseUint, unlike Atoi, rejects a sign.
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n < 1 {
 		errs.add(path, "port must be a number from 1 to 65535")
 	}
 }
@@ -160,17 +168,45 @@ func validateUpstreamURL(raw string, path []string, errs *errorList) {
 	if u.User != nil {
 		errs.add(path, "must not contain credentials; use the token field")
 	}
-	// ParseQuery instead of u.Query, which drops malformed parameters.
-	query, err := url.ParseQuery(u.RawQuery)
+	credentials, err := queryHasCredentials(u.RawQuery)
 	if err != nil {
 		errs.add(path, "has an invalid query string")
 	}
+	if credentials {
+		errs.add(path, "must not contain credentials in the query string; use the token field")
+	}
+}
+
+// validateBundle rejects credentials in policy.bundle, which can be a local
+// path, a URL or the scp form of Git (git@host:path).
+func validateBundle(bundle string, errs *errorList) {
+	path := []string{"policy", "bundle"}
+	if hasCredentials(bundle) {
+		errs.add(path, "must not contain credentials; use a credential helper or a local path")
+	}
+	main, _, _ := strings.Cut(bundle, "#")
+	_, query, _ := strings.Cut(main, "?")
+	credentials, err := queryHasCredentials(query)
+	if err != nil && strings.Contains(bundle, "://") {
+		errs.add(path, "has an invalid query string")
+	}
+	if credentials {
+		errs.add(path, "must not contain credentials in the query string; use a credential helper or a local path")
+	}
+}
+
+// queryHasCredentials reports whether a parameter of a raw query string has
+// a credential-like name, and whether the query is malformed. It checks the
+// well-formed parameters of a malformed query too.
+func queryHasCredentials(raw string) (bool, error) {
+	// ParseQuery instead of URL.Query, which drops malformed parameters.
+	query, err := url.ParseQuery(raw)
 	for name := range query {
 		if isCredentialParam(name) {
-			errs.add(path, "must not contain credentials in the query string; use the token field")
-			break
+			return true, err
 		}
 	}
+	return false, err
 }
 
 // isCredentialParam reports whether a query parameter name looks like it
@@ -191,22 +227,76 @@ func isCredentialParam(name string) bool {
 	return false
 }
 
-// hasCredentials reports whether a URL-like string carries user info such
-// as https://user:token@host. The bare user "git" in an ssh URL
-// (git+ssh://git@host/...) is the usual login name, not a credential.
+// hasCredentials reports whether a bundle location carries user info, such
+// as https://user:password@host or user:password@host:path. A user without a
+// password counts, because it is often a token. The exception is the bare
+// user git over ssh (ssh://git@host/..., git+ssh://git@host/... and
+// git@host:path): the usual login name, not a credential.
 func hasCredentials(s string) bool {
+	if rest, ok := strings.CutPrefix(s, "//"); ok {
+		return urlHasCredentials("", rest)
+	}
+	// An @ before "://" means that "://" is part of a password.
 	scheme, rest, ok := strings.Cut(s, "://")
-	if !ok || scheme == "" {
+	if ok && scheme != "" && !strings.Contains(scheme, "@") {
+		return urlHasCredentials(strings.ToLower(scheme), rest)
+	}
+	return scpHasCredentials(s)
+}
+
+// urlHasCredentials checks the part of a URL after "//".
+func urlHasCredentials(scheme, rest string) bool {
+	authority := rest
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority = rest[:i]
+	}
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		isSSH := scheme == "ssh" || scheme == "git+ssh"
+		return !isSSH || authority[:at] != "git"
+	}
+	if !strings.Contains(rest, "@") {
 		return false
 	}
-	host, _, _ := strings.Cut(rest, "/")
-	at := strings.LastIndex(host, "@")
-	if at < 0 {
+	// The @ comes later. In https://host:8443/path@v1 it belongs to the
+	// path, but in https://user:pass/word@host the password has a slash,
+	// and what looks like the port is not a number.
+	if strings.HasPrefix(authority, "[") { // IPv6 address
+		_, authority, _ = strings.Cut(authority, "]")
+	}
+	_, port, hasPort := strings.Cut(authority, ":")
+	if !hasPort {
 		return false
 	}
-	scheme = strings.ToLower(scheme)
-	isSSH := scheme == "ssh" || scheme == "git+ssh"
-	return !isSSH || host[:at] != "git"
+	_, err := strconv.ParseUint(port, 10, 16)
+	return err != nil
+}
+
+// scpHasCredentials checks a location without a scheme: the scp form
+// [user@]host:path or a local path. Like Git, it takes a location with a
+// slash before the first colon for a path.
+func scpHasCredentials(s string) bool {
+	at := strings.LastIndex(s, "@")
+	colon := strings.Index(s, ":")
+	if at < 0 || colon < 0 || strings.ContainsAny(s[:colon], `/\`) {
+		return false
+	}
+	if isDrivePath(s) {
+		return false
+	}
+	rest, isGit := strings.CutPrefix(s, "git@")
+	if !isGit {
+		return true
+	}
+	// git@host:path, where the path may have an @ (git@host:path@v1). An @
+	// in the host, or a colon after a later @, means another user.
+	host, _, _ := strings.Cut(rest, ":")
+	return strings.Contains(host, "@") || at > len("git") && strings.Contains(s[at:], ":")
+}
+
+// isDrivePath reports whether s is a Windows path such as C:\dir. A path
+// has no second colon.
+func isDrivePath(s string) bool {
+	return len(s) > 2 && s[1] == ':' && (s[2] == '\\' || s[2] == '/') && !strings.Contains(s[2:], ":")
 }
 
 func validateDetectors(d *Detectors, errs *errorList) {

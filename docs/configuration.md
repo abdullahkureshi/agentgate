@@ -16,6 +16,8 @@ agentgate config validate gateway.yaml
 
 Prints `OK: gateway.yaml is valid` and exits 0, or prints every problem and exits 2. A file that cannot be read exits 1.
 
+The command also reads the variables of the secret fields (see [Secrets](#secrets)), so they must be set. In a CI check, any non-empty placeholder value works.
+
 ```text
 invalid configuration gateway.yaml: 3 problems
   mode: must be one of "enforce", "shadow"
@@ -47,10 +49,10 @@ These are errors:
 - an inline value in a secret field, for example `token: abc123` or `token: "x${TOKEN}"`;
 - a variable that is not set or is empty;
 - a `${...}` reference in any other field or in a key;
-- credentials in a URL (`https://user:password@host`) in `upstreams[].url` or `policy.bundle`. The bare user `git` in an ssh URL (`git+ssh://git@host/...`) is not a credential;
-- a query parameter in `upstreams[].url` whose name looks like a credential. Case, `-`, `_` and `.` are ignored. Names that end in `token`, `api_key`, `access_key`, `secret_key`, `secret` or `password` match, and so do `auth`, `authorization`, `bearer`, `credential`, `credentials`, `jwt`, `passwd`, `pwd`, `sig` and `signature`. Other names are not recognised, so never put a secret in a URL.
+- credentials in a URL (`https://user:password@host`) in `upstreams[].url` or `policy.bundle`, or in the scp form (`user:password@host:path`) in `policy.bundle`. A user without a password counts too, because it is often a token. The bare user `git` over ssh (`git+ssh://git@host/...`, `git@host:path`) is not a credential. In `policy.bundle`, anything that reads as `user:password@host` is rejected, for example `host:path@v1`; a password that starts with a number and a slash (`https://user:80/word@host`) is not recognised, because it reads as a port;
+- a query parameter in `upstreams[].url` or `policy.bundle` whose name looks like a credential. Case, `-`, `_` and `.` are ignored. Names that end in `token`, `api_key`, `access_key`, `secret_key`, `secret` or `password` match, and so do `auth`, `authorization`, `bearer`, `credential`, `credentials`, `jwt`, `passwd`, `pwd`, `sig` and `signature`. Other names are not recognised, so never put a secret in a URL.
 
-Error messages name the field and the variable, never a value. The loaded secret prints as `[REDACTED]` in logs and `fmt` output.
+Error messages name the field and the variable, never a value. They do repeat names of keys that have only letters, digits, `.`, `_`, `/` and `-`, so never use a secret as a key. Other names are not shown, because a missing space makes a value part of the key (`{token:abc}`). The loaded secret prints as `[REDACTED]` in logs and `fmt` output; where code keeps it in an unexported struct field, the output has a memory address instead.
 
 ## Fields
 
@@ -58,9 +60,9 @@ Error messages name the field and the variable, never a value. The loaded secret
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `listen` | `host:port` | `127.0.0.1:8443` | Agent-facing listener. Port 1 to 65535, no spaces in the host. Use `0.0.0.0:8443` in a container. |
+| `listen` | `host:port` | `127.0.0.1:8443` | Agent-facing listener. Port 1 to 65535, no spaces or `/` in the host. Use `0.0.0.0:8443` in a container. |
 | `mode` | `enforce` \| `shadow` | `enforce` | `shadow` evaluates and logs `would_deny` but blocks nothing in stages 2 to 6; authentication and audit are always enforced (FR-15, T-17). |
-| `request_timeout_seconds` | integer 1 to 86400 | 60, or `approvals.timeout_seconds` + 60 when `approvals` is set | Timeout for one `tools/call`. Cross-field: must be longer than `approvals.timeout_seconds`, so a held call does not time out before its approval ([ADR-004](adr/ADR-004-interceptor-pipeline.md), step 8). |
+| `request_timeout_seconds` | integer 1 to 86460 | 60, or `approvals.timeout_seconds` + 60 when `approvals` is set | Timeout for one `tools/call`. Cross-field: must be longer than `approvals.timeout_seconds`, so a held call does not time out before its approval ([ADR-004](adr/ADR-004-interceptor-pipeline.md), step 8). |
 | `upstreams` | list | required, at least one | MCP servers behind the gateway. |
 | `policy` | object | none | OPA policy bundle (FR-08, T-15). |
 | `detectors` | object | see below | Content scanners. |
@@ -84,20 +86,22 @@ Error messages name the field and the variable, never a value. The loaded secret
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `bundle` | string | required | Local path or `git+https://...` URL, without credentials. |
+| `bundle` | string | required | Local path or `git+https://...` URL. Cross-field: no credentials, and a URL has a valid query string (see [Secrets](#secrets)). |
 | `reload_seconds` | integer 1 to 86400 | 30 | |
 | `query` | string | `data.agentgate.tools.decision` | Rego decision to evaluate. |
 
 ### `detectors`
 
-Each detector has `enabled` and `required`. A required detector that is unavailable denies the call; an optional one is skipped and logged ([ADR-003](adr/ADR-003-fail-closed-default.md)). The built-in detectors (`secrets`, `injection`) cannot be optional. `action` is `allow` (record the finding only), `redact` or `deny`.
+Each detector has `enabled` and `required`. `required` is `true` by default for every detector. A required detector that is unavailable denies the call; an optional one is skipped and logged ([ADR-003](adr/ADR-003-fail-closed-default.md)). The built-in detectors (`secrets`, `injection`) cannot be optional. `action` is `allow` (record the finding only), `redact` or `deny`.
+
+> **Warning:** `enabled: false` switches a detector off completely, also a built-in one: `secrets: { enabled: false }` means that no call is checked for secrets, and `injection: { enabled: false }` that none is checked for prompt injection. `required` has no effect on a detector that is off.
 
 | Detector | Fields and defaults |
 | --- | --- |
 | `secrets` | `enabled: true`, `required: true` (cannot be `false`), `action: redact` |
 | `pii` | `enabled: false`, `required: true`, `entities: [EMAIL, IBAN, PHONE]` (upper case, unique), `action: redact` |
 | `injection` | `enabled: true`, `required: true` (cannot be `false`), `threshold: 0.8` (0 to 1), `action: deny` |
-| `ml` | `enabled: false`, `required: false`, `timeout_ms: 40` (1 to 60000) |
+| `ml` | `enabled: false`, `required: true`, `timeout_ms: 40` (1 to 60000). With `enabled: true`, set `required: false` to let calls continue when the sidecar is down. |
 
 ### `limits`
 
@@ -107,7 +111,7 @@ Each detector has `enabled` and `required`. A required detector that is unavaila
 | `per_agent` | map of agent name to limit | |
 | `per_tool` | map of tool name to limit | Tool names may contain `/`, for example `github/push_files`. |
 
-A limit has at least one of `calls_per_minute` (integer, 1 to 1000000000) and `daily_budget_eur` (number, at least 0). No limit is applied when the section is missing.
+A limit has at least one of `calls_per_minute` (integer, 1 to 1000000000) and `daily_budget_eur` (number, greater than 0). A field that is left out is not limited, and no limit is applied when the section is missing. Zero is an error: it does not mean "unlimited" or "nothing allowed".
 
 ### `approvals`
 
@@ -123,7 +127,7 @@ A limit has at least one of `calls_per_minute` (integer, 1 to 1000000000) and `d
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `sinks` | list of `stdout`, `otlp`, `syslog` | `[stdout]` | Unique. |
+| `sinks` | list of `stdout`, `otlp`, `syslog` | `[stdout]` | Unique. Cross-field: must include `stdout`, the primary audit sink. The gateway denies calls that it cannot record there ([ADR-004](adr/ADR-004-interceptor-pipeline.md)); `otlp` and `syslog` only export events. |
 | `log_payloads` | boolean | `false` | Full request and result payloads in the audit log. |
 
 ### `fail_open`
@@ -135,6 +139,8 @@ An emergency switch for incidents ([ADR-003](adr/ADR-003-fail-closed-default.md)
 | `enabled` | boolean | `false` | |
 | `reason` | string | | Cross-field: required and not blank when enabled, for example an incident ID. |
 | `until` | RFC 3339 timestamp | | Cross-field: required when enabled, in the future, and at most 7 days after startup. After this time the gateway is fail-closed again. |
+
+Remove the block or set `enabled: false` before `until`. A running gateway goes back to fail-closed on its own, but an expired block is an invalid configuration, so the next start fails (for example when a pod is rescheduled).
 
 ```yaml
 fail_open:

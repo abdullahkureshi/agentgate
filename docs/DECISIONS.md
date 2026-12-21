@@ -182,3 +182,22 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** `fail_open.until` takes RFC 3339 with upper case `T` and `Z` and no leap second; `calls_per_minute` is at most 1000000000; query parameters with a credential-like name are rejected in `upstreams[].url`. The bare user `git` is allowed in an ssh `policy.bundle` URL. The field path of an invalid `limits.per_agent` or `limits.per_tool` key comes from the schema location of the failed keyword, not from the instance location that the validator reports.
 - **Reason:** everything the schema accepts must also decode in Go, or the error has no field path. A token in a query string is an inline secret that ends up in access logs. `jsonschema/v6` v6.0.3 shares memory between the locations of `propertyNames` errors and sibling fields, so the reported path was sometimes wrong.
 - **Alternatives:** normalise lower case `t` and `z` and leap seconds before decoding (more code for forms nobody writes); reject every query string (some servers select a tenant there); repeat the key patterns in Go (two copies that can drift apart).
+
+## 2026-12-21 | T-03 | `audit.sinks` must include `stdout`
+
+- **Decision:** a cross-field check rejects an `audit.sinks` list without `stdout`. T-07 extends the check when it adds the file sink as a second primary sink.
+- **Reason:** `otlp` and `syslog` are export sinks (ADR-003), and the pipeline refuses to start without a `PrimaryRecorder` (ADR-004). The configuration check gives the same result earlier, with the field path.
+- **Alternatives:** add `stdout` silently (the file would not say what the gateway does); leave it to the pipeline (an error without a field path).
+
+## 2026-12-21 | T-03 | Zero limits, required detectors and hidden key names
+
+- **Decision:** `daily_budget_eur` must be greater than 0, like every other limit. `detectors.ml.required` defaults to `true`, as ADR-003 item 3 says for every detector. `request_timeout_seconds` goes up to 86460, so that the value derived from the longest approval timeout is valid when written out. Error messages show a key name only if it has no other characters than letters, digits, `.`, `_`, `/` and `-`, and never show a YAML tag or alias name.
+- **Reason:** 0 loaded as "not limited", the opposite of what it says. An unquoted secret that starts with `!` or `*`, or follows a colon without a space, is a tag, an alias or part of a key for YAML.
+- **Follow-up:** T-10 and T-11 log a `WARN` at startup when a built-in detector has `enabled: false`; the configuration accepts it, because it is explicit.
+- **Alternatives:** 0 as "no spending allowed" (a deny rule in policy says that better); hide all key names (a typo such as `colour` would be hard to find).
+
+## 2026-12-21 | T-03 | Credentials in `policy.bundle`
+
+- **Decision:** `policy.bundle` follows the credential rules of `upstreams[].url`, also for passwords with a slash and for the scp form. Only the bare user `git` over ssh is accepted. A location that can be read as `user:password@host` is rejected, except when the "password" is a port number followed by a path, as in `https://host:8443/path@v1`.
+- **Reason:** the file must not hold secrets, and a user name without a password is often a token.
+- **Alternatives:** accept any user name in the scp form (`TOKEN@host:path` would pass); reject every `@` (refs such as `path@v1` are common).

@@ -107,6 +107,11 @@ func decodeYAML(data []byte) (*yaml.Node, error) {
 		if errors.Is(err, io.EOF) {
 			return nil, errors.New("the file is empty")
 		}
+		if strings.Contains(err.Error(), "unknown anchor") {
+			// The parser names the alias, which can be an unquoted secret.
+			// It is the only syntax error that quotes the document.
+			return nil, errors.New("invalid YAML: unknown alias; aliases are not supported, and a value that starts with * must be quoted")
+		}
 		return nil, fmt.Errorf("invalid YAML: %w", err)
 	}
 	var extra yaml.Node
@@ -195,7 +200,8 @@ func (errs *errorList) scalar(n *yaml.Node, path []string) any {
 		}
 		return json.Number(strconv.FormatFloat(f, 'g', -1, 64))
 	default:
-		errs.add(path, "unsupported YAML tag "+n.Tag)
+		// The tag is not repeated: it can be an unquoted secret.
+		errs.add(path, "unsupported YAML tag; a value that starts with ! must be quoted")
 		return nil
 	}
 }
@@ -249,6 +255,6 @@ func (l loader) expand(s *Secret, path []string, errs *errorList) {
 	case v == "":
 		errs.add(path, fmt.Sprintf("environment variable %s is empty", s.env))
 	default:
-		s.value = v
+		s.value = &v
 	}
 }

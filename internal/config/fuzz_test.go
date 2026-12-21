@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ func FuzzLoad(f *testing.F) {
 		"upstreams:\n  - { name: a, transport: http, url: http://a.test, token: '${TOK}' }\nlisten: x\n",
 		minimal + "fail_open: { enabled: true, reason: r, until: '2026-12-17T08:00:00Z' }\n",
 		minimal + "limits: { per_tool: { gh/x: { calls_per_minute: 1 } } }\n",
+		minimal + "limits: { default: { daily_budget_eur: 1e-400 } }\naudit: { sinks: [otlp] }\n",
 		"a: &a [x]\nb: *a\n",
 		minimal + "---\n" + minimal,
 		"\uFEFF" + minimal,
@@ -73,6 +75,12 @@ func FuzzLoad(f *testing.F) {
 		}
 		if !cfg.Detectors.Secrets.Required || !cfg.Detectors.Injection.Required {
 			t.Fatal("built-in detector optional in a valid config")
+		}
+		if !slices.Contains(cfg.Audit.Sinks, "stdout") {
+			t.Fatalf("no primary audit sink: %v", cfg.Audit.Sinks)
+		}
+		if l := cfg.Limits.Default; l != nil && *l == (Limit{}) {
+			t.Fatal("empty default limit accepted")
 		}
 		if cfg.Approvals != nil && cfg.RequestTimeoutSeconds <= cfg.Approvals.TimeoutSeconds {
 			t.Fatal("request timeout not above approval timeout")

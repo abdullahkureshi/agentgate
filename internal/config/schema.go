@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,8 +96,9 @@ func schemaProblems(err error) []FieldError {
 }
 
 // describe turns a schema error into a reason. Values from the document are
-// never included, because a misplaced secret could be one of them; names of
-// keys and the expected values from the schema are.
+// never included, because a misplaced secret could be one of them; the
+// expected values from the schema are, and so are names of keys, unless they
+// may hold a value (see showKey).
 func describe(k jsonschema.ErrorKind) string {
 	switch k := k.(type) {
 	case *kind.Type:
@@ -104,7 +106,7 @@ func describe(k jsonschema.ErrorKind) string {
 	case *kind.Required:
 		return "missing required field " + joinQuoted(k.Missing)
 	case *kind.AdditionalProperties:
-		return "unknown field " + joinQuoted(k.Properties)
+		return "unknown field " + describeKeys(k.Properties)
 	case *kind.Enum:
 		want := make([]string, 0, len(k.Want))
 		for _, w := range k.Want {
@@ -127,9 +129,11 @@ func describe(k jsonschema.ErrorKind) string {
 	case *kind.UniqueItems:
 		return fmt.Sprintf("items %d and %d are the same", k.Duplicates[0], k.Duplicates[1])
 	case *kind.PropertyNames:
-		return fmt.Sprintf("invalid key %q", k.Property)
+		return "invalid key " + describeKeys([]string{k.Property})
 	case *kind.Minimum:
 		return "must be at least " + ratString(k.Want)
+	case *kind.ExclusiveMinimum:
+		return "must be greater than " + ratString(k.Want)
 	case *kind.Maximum:
 		return "must be at most " + ratString(k.Want)
 	default:
@@ -166,6 +170,26 @@ func ratString(r *big.Rat) string {
 	}
 	f, _ := r.Float64()
 	return strconv.FormatFloat(f, 'g', -1, 64)
+}
+
+// describeKeys lists keys of the document in a stable order, without those
+// that showKey hides.
+func describeKeys(keys []string) string {
+	shown := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if showKey(k) {
+			shown = append(shown, k)
+		}
+	}
+	slices.Sort(shown)
+	out := joinQuoted(shown)
+	if len(shown) == len(keys) {
+		return out
+	}
+	if out != "" {
+		out += " and another "
+	}
+	return out + `(name not shown because it has unexpected characters; check for a missing space after ":")`
 }
 
 func joinQuoted(items []string) string {

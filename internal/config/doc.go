@@ -27,7 +27,8 @@
 //
 // A ${...} reference anywhere else is an error, as is an inline value or an
 // unset or empty variable in a secret field. Error messages name the field
-// and the variable, never a value. A [Secret] prints as "[REDACTED]".
+// and the variable, never a value. A [Secret] prints as "[REDACTED]". Key names
+// are repeated in messages when they have only letters, digits and "._/-".
 //
 // The package imports nothing from internal/; stage packages read their own
 // section types from here.

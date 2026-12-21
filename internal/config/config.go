@@ -46,7 +46,7 @@ const (
 	DefaultMLTimeout            = 40 * time.Millisecond
 	DefaultApprovalTimeout      = 300 * time.Second
 	DefaultOnTimeout            = "deny"
-	DefaultAuditSink            = "stdout"
+	DefaultAuditSink            = "stdout" // also the only primary sink
 	MaxFailOpenWindow           = 7 * 24 * time.Hour
 	approvalRequestTimeoutSlack = 60 // seconds added to the approval timeout
 )
@@ -117,7 +117,8 @@ func (p *Policy) ReloadInterval() time.Duration {
 
 // Detectors configures the content scanners. Required detectors deny the
 // call when they are unavailable; optional ones are skipped and logged
-// (ADR-003). Built-in detectors (secrets, injection) are always required.
+// (ADR-003). Every detector is required by default, and the built-in ones
+// (secrets, injection) always are. Enabled false removes the protection.
 type Detectors struct {
 	Secrets   SecretsDetector   `json:"secrets"`
 	PII       PIIDetector       `json:"pii"`
@@ -169,7 +170,9 @@ type Limits struct {
 	PerTool  map[string]Limit `json:"per_tool,omitempty"`
 }
 
-// Limit is one rate limit and budget. A zero field means not limited.
+// Limit is one rate limit and budget. A zero field means not limited; Load
+// returns it only for a field that is not in the file, and rejects a written
+// zero.
 type Limit struct {
 	CallsPerMinute int     `json:"calls_per_minute,omitempty"`
 	DailyBudgetEUR float64 `json:"daily_budget_eur,omitempty"`
@@ -193,6 +196,8 @@ func (a *Approvals) Timeout() time.Duration {
 
 // Audit configures the audit log (FR-04).
 type Audit struct {
+	// Sinks always includes stdout, the primary audit sink. The others are
+	// export sinks (ADR-003).
 	Sinks []string `json:"sinks"`
 	// LogPayloads writes full payloads to the audit log. Default false.
 	LogPayloads bool `json:"log_payloads"`
@@ -222,7 +227,7 @@ func defaults() Config {
 			Secrets:   SecretsDetector{Enabled: true, Required: true, Action: ActionRedact},
 			PII:       PIIDetector{Enabled: false, Required: true, Action: ActionRedact},
 			Injection: InjectionDetector{Enabled: true, Required: true, Threshold: DefaultInjectionThreshold, Action: ActionDeny},
-			ML:        MLDetector{Enabled: false, Required: false, TimeoutMS: int(DefaultMLTimeout / time.Millisecond)},
+			ML:        MLDetector{Enabled: false, Required: true, TimeoutMS: int(DefaultMLTimeout / time.Millisecond)},
 		},
 		Audit: Audit{Sinks: []string{DefaultAuditSink}},
 	}

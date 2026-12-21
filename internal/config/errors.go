@@ -81,26 +81,49 @@ func (l errorList) asError(file string) *ValidationError {
 	return &ValidationError{File: file, Problems: out}
 }
 
-var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+var (
+	plainKey    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+	showableKey = regexp.MustCompile(`^[A-Za-z0-9._/-]*$`)
+)
+
+// showKey reports whether an error message may repeat a key of the document.
+// In a flow mapping, a missing space makes the value part of the key:
+// {token:abc} has the key "token:abc". A key with such characters is
+// therefore not shown. The characters allowed are those of the names in
+// limits.per_tool.
+func showKey(key string) bool { return showableKey.MatchString(key) }
 
 // formatPath turns path segments into "upstreams[1].url". Numeric segments
-// become indexes; keys that are not plain identifiers are quoted.
+// become indexes; keys that are not plain identifiers are quoted, and keys
+// that may hold a value are not shown. A path stops at a secret field, where
+// anything below is part of a value written inline.
 func formatPath(path []string) string {
 	var b strings.Builder
-	for _, seg := range path {
+	for i, seg := range path {
+		if isSecretField(path[:i]) {
+			break
+		}
 		switch {
-		case isIndex(seg):
+		case isIndex(seg) && !isLimitName(path, i):
 			b.WriteString("[" + seg + "]")
 		case plainKey.MatchString(seg):
 			if b.Len() > 0 {
 				b.WriteByte('.')
 			}
 			b.WriteString(seg)
-		default:
+		case showKey(seg):
 			b.WriteString("[" + strconv.Quote(seg) + "]")
+		default:
+			b.WriteString("[name not shown]")
 		}
 	}
 	return b.String()
+}
+
+// isLimitName reports whether segment i of path is an agent or tool name.
+// These are the only map keys that can be all digits in a valid file.
+func isLimitName(path []string, i int) bool {
+	return i == 2 && path[0] == "limits" && (path[1] == "per_agent" || path[1] == "per_tool")
 }
 
 func isIndex(seg string) bool {

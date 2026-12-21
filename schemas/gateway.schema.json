@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/abdullahkureshi/agentgate/main/schemas/gateway.schema.json",
   "title": "AgentGate gateway configuration (gateway.yaml)",
-  "description": "Structure of gateway.yaml. Cross-field rules (unique upstream names, url or command per transport, fail_open expiry, timeouts) are checked by the gateway after this schema; see docs/configuration.md.",
+  "description": "Structure of gateway.yaml. Cross-field rules (unique upstream names, url or command per transport, a primary audit sink, no credentials in URLs, fail_open expiry, timeouts) are checked by the gateway after this schema; see docs/configuration.md.",
   "type": "object",
   "additionalProperties": false,
   "required": ["upstreams"],
@@ -17,10 +17,10 @@
       "enum": ["enforce", "shadow"]
     },
     "request_timeout_seconds": {
-      "description": "Timeout for one tools/call request through the gateway. Must be longer than approvals.timeout_seconds. Default 60, or approvals.timeout_seconds + 60 when approvals are configured.",
+      "description": "Timeout for one tools/call request through the gateway. Must be longer than approvals.timeout_seconds. Default 60, or approvals.timeout_seconds + 60 when approvals are configured. The maximum is 60 above that of approvals.timeout_seconds.",
       "type": "integer",
       "minimum": 1,
-      "maximum": 86400
+      "maximum": 86460
     },
     "upstreams": {
       "type": "array",
@@ -79,7 +79,7 @@
       "required": ["bundle"],
       "properties": {
         "bundle": {
-          "description": "Local path or git+https URL of the policy bundle.",
+          "description": "Local path or git+https URL of the policy bundle, without credentials.",
           "type": "string",
           "minLength": 1
         },
@@ -98,6 +98,7 @@
     },
     "action": { "enum": ["allow", "redact", "deny"] },
     "detectors": {
+      "description": "required defaults to true for every detector (ADR-003); secrets and injection cannot be optional. enabled: false removes the protection of that detector.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -147,12 +148,13 @@
       }
     },
     "limit": {
+      "description": "A field that is left out is not limited. Zero is not accepted.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
         "calls_per_minute": { "type": "integer", "minimum": 1, "maximum": 1000000000 },
-        "daily_budget_eur": { "type": "number", "minimum": 0 }
+        "daily_budget_eur": { "type": "number", "exclusiveMinimum": 0 }
       }
     },
     "limits": {
@@ -203,6 +205,7 @@
       "additionalProperties": false,
       "properties": {
         "sinks": {
+          "description": "Must include stdout, the primary audit sink; otlp and syslog only export events. Default [stdout].",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,

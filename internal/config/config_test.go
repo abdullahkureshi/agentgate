@@ -133,7 +133,7 @@ func TestLoadDefaults(t *testing.T) {
 		{"pii entities", strings.Join(cfg.Detectors.PII.Entities, ","), "EMAIL,IBAN,PHONE"},
 		{"injection", cfg.Detectors.Injection, InjectionDetector{Enabled: true, Required: true, Threshold: 0.8, Action: ActionDeny}},
 		{"ml enabled", cfg.Detectors.ML.Enabled, false},
-		{"ml required", cfg.Detectors.ML.Required, false},
+		{"ml required", cfg.Detectors.ML.Required, true},
 		{"ml timeout", cfg.Detectors.ML.Timeout(), DefaultMLTimeout},
 		{"limits", cfg.Limits.Default == nil && cfg.Limits.PerAgent == nil && cfg.Limits.PerTool == nil, true},
 		{"audit sinks", strings.Join(cfg.Audit.Sinks, ","), "stdout"},
@@ -171,7 +171,7 @@ limits:
   per_tool:
     github/push_files: { daily_budget_eur: 0.5 }
 approvals: { channel: webhook, timeout_seconds: 600 }
-audit: { sinks: [otlp], log_payloads: true }
+audit: { sinks: [otlp, stdout], log_payloads: true }
 `, nil)
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -197,7 +197,7 @@ audit: { sinks: [otlp], log_payloads: true }
 	if cfg.Approvals.Channel != "webhook" || cfg.Approvals.OnTimeout != "deny" {
 		t.Errorf("approvals = %+v", cfg.Approvals)
 	}
-	if !cfg.Audit.LogPayloads || strings.Join(cfg.Audit.Sinks, ",") != "otlp" {
+	if !cfg.Audit.LogPayloads || strings.Join(cfg.Audit.Sinks, ",") != "otlp,stdout" {
 		t.Errorf("audit = %+v", cfg.Audit)
 	}
 }
@@ -240,7 +240,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"approvals without channel", minimal + "approvals: { timeout_seconds: 10 }\n", []string{`approvals: missing required field "channel"`}},
 		{"unknown sink", minimal + "audit: { sinks: [kafka] }\n", []string{`audit.sinks[0]: must be one of "stdout", "otlp", "syslog"`}},
 		{"empty limit", minimal + "limits: { default: {} }\n", []string{"limits.default: must have at least 1 field(s)"}},
-		{"negative budget", minimal + "limits: { default: { daily_budget_eur: -1 } }\n", []string{"limits.default.daily_budget_eur: must be at least 0"}},
+		{"negative budget", minimal + "limits: { default: { daily_budget_eur: -1 } }\n", []string{"limits.default.daily_budget_eur: must be greater than 0"}},
 		{"bad agent key", minimal + "limits: { per_agent: { '-x': { calls_per_minute: 1 } } }\n", []string{`limits.per_agent: invalid key "-x"`}},
 		{"bad tool key", minimal + "limits: { per_tool: { '-x': { calls_per_minute: 1 } } }\n", []string{`limits.per_tool: invalid key "-x"`}},
 		{"until not a date", minimal + "fail_open: { until: tomorrow }\n", []string{"fail_open.until: must be a valid date-time"}},
@@ -267,8 +267,8 @@ func TestLoadInvalid(t *testing.T) {
 		{"integer overflow", minimal + "request_timeout_seconds: !!int 99999999999999999999\n", []string{"request_timeout_seconds: integer out of range"}},
 		{"huge number", minimal + "request_timeout_seconds: 99999999999999999999\n", []string{"request_timeout_seconds: must be"}},
 		{"not finite", minimal + "detectors: { injection: { threshold: .nan } }\n", []string{"detectors.injection.threshold: must be a finite number"}},
-		{"custom tag", minimal + "listen: !host x\n", []string{"listen: unsupported YAML tag !host"}},
-		{"binary tag", minimal + "listen: !!binary aGVsbG8=\n", []string{"listen: unsupported YAML tag !!binary"}},
+		{"custom tag", minimal + "listen: !host x\n", []string{"listen: unsupported YAML tag"}},
+		{"binary tag", minimal + "listen: !!binary aGVsbG8=\n", []string{"listen: unsupported YAML tag"}},
 		{"bad bool", minimal + "audit: { log_payloads: !!bool maybe }\n", []string{"audit.log_payloads: invalid boolean"}},
 
 		// Cross-field checks.

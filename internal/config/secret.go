@@ -3,8 +3,11 @@
 package config
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 )
@@ -21,12 +24,19 @@ var secretRefPattern = regexp.MustCompile(`^\$\{[A-Z_][A-Z0-9_]*\}$`)
 var errInlineSecret = errors.New("must be an environment variable reference ${ENV_NAME}; secrets are never written inline")
 
 // Secret is a value read from an environment variable named in gateway.yaml
-// as ${ENV_NAME}. It never prints, logs or marshals its value: String,
-// GoString and LogValue return "[REDACTED]" and MarshalJSON returns the
+// as ${ENV_NAME}. It never prints, logs or marshals its value: every fmt
+// verb and slog handler gets "[REDACTED]" and MarshalJSON returns the
 // reference. Use Value to read the secret.
+//
+// == compares two Secrets by identity: copies are equal, but the same value
+// loaded twice is not. Use Equal to compare values.
 type Secret struct {
-	env   string
-	value string
+	env string
+	// value is a pointer because fmt cannot call the methods below when a
+	// Secret is in an unexported field of another struct. It then prints
+	// the fields, and a nested pointer prints as an address. nil until Load
+	// has expanded the reference.
+	value *string
 }
 
 // Env returns the name of the environment variable, or "" when the field was
@@ -37,7 +47,18 @@ func (s Secret) Env() string { return s.env }
 func (s Secret) IsSet() bool { return s.env != "" }
 
 // Value returns the secret. It is empty until Load has expanded it.
-func (s Secret) Value() string { return s.value }
+func (s Secret) Value() string {
+	if s.value == nil {
+		return ""
+	}
+	return *s.value
+}
+
+// Equal reports whether both Secrets have the same reference and value. The
+// values are compared in constant time.
+func (s Secret) Equal(other Secret) bool {
+	return s.env == other.env && subtle.ConstantTimeCompare([]byte(s.Value()), []byte(other.Value())) == 1
+}
 
 // String implements fmt.Stringer without revealing the value.
 func (s Secret) String() string {
@@ -46,6 +67,10 @@ func (s Secret) String() string {
 	}
 	return redacted
 }
+
+// Format implements fmt.Formatter, so that verbs that do not use String,
+// such as %d, do not reveal the value either. Flags and width are ignored.
+func (s Secret) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.String()) }
 
 // GoString implements fmt.GoStringer without revealing the value.
 func (s Secret) GoString() string { return s.String() }
