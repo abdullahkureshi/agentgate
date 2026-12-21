@@ -263,3 +263,21 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** `progressToken` and `io.modelcontextprotocol/subscriptionId` in `_meta` must be a string or an integer of at most 20 digits without fraction or exponent.
 - **Reason:** the MCP JSON Schemas give both the types string and integer (the TypeScript type says `number`), and a subscription ID is the ID of a request. The transports will use both as keys, where objects, arrays and several spellings of one number would be a problem.
 - **Alternatives:** accept any number (`1`, `1.0` and `1e0` would be three keys for one token).
+## 2026-12-21 | T-04 | Points where the pipeline is stricter than ADR-004
+
+- **Decision:** the pipeline follows ADR-004 as amended by ADR-005, with these additions. Each one only narrows what is allowed:
+  - **Fail-open eligibility.** An error counts as an unavailable dependency only when `ErrUnavailable` is reached through single wraps. An error that joins several errors (`errors.Join`, or more than one `%w`) never counts. `pipeline.Unavailable(err)` builds a correct one.
+  - **Separate reasons.** An unavailable dependency is reported as "<name> unavailable", any other stage error as "<name> failed". The rule ID is `gateway.stage_error` for both.
+  - **Approval needs an approver.** Stage 5 resolves `require_approval` only when it returns `allow` and sets `ApprovedBy` in the same step.
+  - **Authentication must exist.** `pipeline.New` rejects a pipeline without a stage-1 interceptor, and a call that passes stage 1 without an agent name is denied (`gateway.no_identity`).
+  - **Transport fields are restored** after every interceptor, so a stage can change the payload only through its decision. A redacted payload must be a JSON object, and it cannot change the tool name.
+  - **Empty results are errors.** A request whose Forwarder returns no valid result object is denied with `upstream.invalid_result`.
+  - **Logs carry no untrusted text.** For a panic the log has the type and the stack; for an error that is not marked as unavailable, its type; for an upstream error, its code and the length of its message.
+- **Reason:** `errors.Join(contentErr, ErrUnavailable)` would have let a content failure through under fail-open; any stage-5 interceptor that returned `allow` would have approved a call; and panic values, stage errors and server messages can contain arguments or credentials.
+- **Alternatives:** document these as rules for stage authors (easy to miss, and each miss is a bypass or a leak).
+
+## 2026-12-21 | T-04 | JSON-RPC codes for blocked calls
+
+- **Decision:** a call blocked by the gateway gets the code `-31001`, a message that starts with `blocked:`, and `data` with the rule ID and the trace ID. A method the gateway does not relay gets -32601. An error from the MCP server keeps its code, with a message written by the gateway. MCP's own codes (-32020 to -32022) are used only with their defined meaning.
+- **Reason:** MCP 2026-07-28 reserves -32020 to -32099, advises new implementations against -32000 to -32019, and asks for new codes outside -32768 to -32000 (<https://modelcontextprotocol.io/specification/2026-07-28/basic/index>, read on 2026-12-21).
+- **Alternatives:** -32000 (common in older servers, no defined meaning); a tool result with `isError: true` (looks like an answer of the tool, and FR-02 asks for a JSON-RPC error).

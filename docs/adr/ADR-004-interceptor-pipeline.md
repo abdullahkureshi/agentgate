@@ -4,6 +4,7 @@
 - **Date:** 2026-12-16
 - **Spec:** "System architecture", "Policy model and configuration" (evaluation order), "Detection engine", "Observability, audit logging and SIEM integration", "Threat model" (denial of service); FR-02 to FR-07, FR-10, FR-15
 - **Supersedes:** -
+- **Amended by:** [ADR-005](ADR-005-mcp-protocol-eras.md#amendments-to-adr-004) (request payload, session key, method routing)
 
 ## Context
 

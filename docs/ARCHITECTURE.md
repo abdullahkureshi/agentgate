@@ -108,7 +108,7 @@ flowchart LR
 
 ## Decision sequence
 
-Every `tools/call` goes through seven stages in the spec's order. Stages 1 to 5 form the **request chain**; stage 6 forms the **response chain**; stage 7 runs once for every call, whatever happened before. The pipeline that runs them, and its exact semantics, are defined in [ADR-004](adr/ADR-004-interceptor-pipeline.md).
+Every `tools/call` request goes through seven stages in the spec's order. Stages 1 to 5 form the **request chain**; stage 6 forms the **response chain**; stage 7 runs once for every call, whatever happened before. The pipeline that runs them, and its exact semantics, are defined in [ADR-004](adr/ADR-004-interceptor-pipeline.md).
 
 ```mermaid
 sequenceDiagram
@@ -230,11 +230,15 @@ Rules that follow:
 
 ## Data flow by MCP method
 
-The gateway inspects tool traffic. Other MCP methods follow a fixed, conservative path. The pipeline owns this routing ([ADR-004](adr/ADR-004-interceptor-pipeline.md), `Run` step 15), so no stage has to check the method itself.
+The gateway inspects tool traffic. Other MCP methods follow a fixed, conservative path. The pipeline owns this routing ([ADR-004](adr/ADR-004-interceptor-pipeline.md), `Run` step 15, amended by [ADR-005](adr/ADR-005-mcp-protocol-eras.md)), so no stage has to check the method itself.
+
+### Protocol eras
+
+MCP has two eras: **legacy** (2025-06-18, 2025-11-25: `initialize` handshake) and **modern** (2026-07-28: stateless, version in every request). AgentGate speaks both and relays within one era; it does not translate. The transport checks version, era and, on HTTP, that headers and body agree before the pipeline runs. A message whose era is unclear is refused. The rules, the version errors and what does not work are in [ADR-005](adr/ADR-005-mcp-protocol-eras.md).
 
 ### `tools/call`
 
-The full sequence above. Arguments are inspected at stage 4 before they leave the gateway; the result is inspected at stage 6 before the agent sees it. Redactions replace matches with `[REDACTED:<rule-id>]`. Over Streamable HTTP, a result streamed as Server-Sent Events is inspected per JSON-RPC message: each message is buffered whole (within the size limit) and scanned before it is relayed. Progress notifications are relayed after the same scan.
+The full sequence above. The whole `params` object, including `arguments` and `_meta`, is inspected at stage 4 before it leaves the gateway; the result is inspected at stage 6 before the agent sees it. Redactions replace matches with `[REDACTED:<rule-id>]`. Over Streamable HTTP, a result streamed as Server-Sent Events is inspected per JSON-RPC message: each message is buffered whole (within the size limit) and scanned before it is relayed. Until T-06 decides how notifications from the server are scanned, only progress is relayed, without its text. A `tools/call` sent as a notification is denied and recorded, never forwarded.
 
 ### `tools/list`
 
@@ -262,9 +266,10 @@ sequenceDiagram
 
 | Method | Path |
 | --- | --- |
-| `initialize`, `notifications/initialized`, `ping`, `notifications/cancelled` | Stage 1, the pre-forward audit check and stage 7; relayed. The gateway negotiates capabilities and hides any it does not inspect |
+| `initialize` (legacy), `server/discover` (modern) | Stage 1, the pre-forward audit check, relayed, stage 6 (the result can carry `instructions` for the model) and stage 7. The gateway hides capabilities it does not inspect |
+| `notifications/initialized`, `ping` (legacy), `notifications/cancelled` | Stage 1, the pre-forward audit check and stage 7; relayed |
 | `resources/*`, `prompts/*`, `completion/*` | Denied by default with a JSON-RPC error until a later task adds inspection for them (open question, see [DECISIONS.md](DECISIONS.md)) |
-| Server-to-client requests (`sampling/createMessage`, `elicitation/create`, `roots/list`) | Denied by default; out of scope for v1 |
+| Server-to-client requests (`sampling/createMessage`, `elicitation/create`, `roots/list`), and `input_required` results, their modern form | Denied by default; out of scope for v1 |
 | Any other or unknown method | Denied after stage 1 with `gateway.method_not_allowed` (fail closed) |
 
 ## State and scaling
@@ -279,7 +284,9 @@ The data path is stateless per call: every replica can serve every request, and 
 | Tool-definition hash cache | Memory | Memory per replica, rebuilt from the upstream on a miss | Fetch from upstream; deny if that fails |
 | Policy bundle, rule packs, pin files | Memory, loaded from disk or Git | Each replica loads independently | Keep the last good copy; not ready until the first load succeeds |
 | Audit hash chain | One chain per process | One chain per replica, identified by a chain ID | Primary sink failure: deny |
-| MCP sessions (Streamable HTTP) | Memory | Sticky routing on the `Mcp-Session-Id` header at the load balancer; the gateway re-establishes the upstream session if a call arrives at a new replica | Session error to the agent; the client re-initialises |
+| MCP sessions (Streamable HTTP, legacy era only; modern requests have none) | Memory. The gateway issues the `Mcp-Session-Id` and binds it to the identity | Sticky routing on the `Mcp-Session-Id` header at the load balancer | HTTP 404; the client re-initialises |
+
+**Session key.** Session flags and audit events use a key that the pipeline computes from the authenticated identity and a connection ID created by the gateway, never from a value the client sends. Rate limits and budgets are keyed by identity ([ADR-005](adr/ADR-005-mcp-protocol-eras.md)).
 
 Scaling is horizontal: the Helm chart (T-26) runs two or more replicas with a PodDisruptionBudget and a HorizontalPodAutoscaler on CPU and request rate. A held approval occupies one goroutine and one connection for at most `approvals.timeout_seconds`; it does not block other calls.
 
