@@ -221,7 +221,7 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
   - `"arguments": null` and a non-object `inputResponses` are -32602;
   - `inputSchema.type` is not checked by the parser; schema checks belong to T-09 and T-16.
 - **Reason:** if the gateway reads a message differently from the server behind it, an attacker can show policy one call and execute another. Rejecting ambiguous input closes that gap and fails closed.
-- **Consequence:** the views validate their input again instead of trusting the caller, so a `tools/call` is scanned twice. On a laptop (i5-13420H), parsing plus decoding 64 KiB took about 0.2 ms for one long string and about 0.9 ms for a thousand small objects, against a 0.5 ms target. These numbers were measured on 2026-12-19, before the case-variant, line-break and result-type checks of 2026-12-21 were added, and have not been repeated since. Skipping the second pass for already parsed messages is a possible optimisation.
+- **Consequence:** the views validate their input again instead of trusting the caller, so a `tools/call` is scanned twice. On a laptop (i5-13420H), parsing plus decoding 64 KiB took 0.11 to 0.13 ms for one long string and 0.41 to 1.14 ms (median 0.51 ms) for a thousand small objects, against a 0.5 ms target (five runs each, 2026-12-21). The spread shows a noisy machine; T-29 measures this properly. Skipping the second pass for already parsed messages is a possible optimisation.
 - **Alternatives:** `encoding/json` with struct tags (silently keeps the last duplicate key, matches names case-insensitively and replaces invalid UTF-8); forwarding a re-serialised message (changes bytes that clients and servers may depend on).
 
 ## 2026-12-21 | T-02 | Case variants of recognised members are rejected
