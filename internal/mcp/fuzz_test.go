@@ -86,15 +86,20 @@ func FuzzViews(f *testing.F) {
 			checkReencode(t, d.name, v.Object())
 			assertPeerAgrees(t, v)
 		}
-		v, era, err := ResolveProtocolVersion(MethodToolsCall, in, "")
-		if err != nil {
-			checkViewError(t, err)
-		}
-		if got := Classify(MethodToolsCall, in); got != era {
-			t.Fatalf("Classify = %v, ResolveProtocolVersion = %v", got, era)
-		}
-		if (era == EraModern) != (v != "") {
-			t.Fatalf("version %q with era %v", v, era)
+		for _, method := range []string{MethodToolsCall, MethodInitialize} {
+			v, era, err := ResolveProtocolVersion(method, in, "")
+			if err != nil {
+				checkViewError(t, err)
+			}
+			if got := Classify(method, in); got != era {
+				t.Fatalf("%s: Classify = %v, ResolveProtocolVersion = %v", method, got, era)
+			}
+			if (v != "") != (err == nil && era != EraAmbiguous) {
+				t.Fatalf("%s: version %q with era %v, error %v", method, v, era, err)
+			}
+			if AcceptsVersion(v, era) && EraOf(v) != era {
+				t.Fatalf("%s: accepted version %q in era %v", method, v, era)
+			}
 		}
 		if !bytes.Equal(in, orig) {
 			t.Fatal("a decoder modified its input")

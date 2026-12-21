@@ -48,14 +48,14 @@ func assertByteExact(t *testing.T, obj Object, raw []byte, input string) {
 }
 
 func TestVersions(t *testing.T) {
-	for _, v := range []string{"2026-07-28", "2025-11-25", "2025-06-18"} {
-		if !IsSupported(v) {
-			t.Fatalf("%s unsupported", v)
-		}
-	}
-	for _, v := range []string{"2025-03-26", "2024-11-05", "2099-01-01", ""} {
-		if IsSupported(v) {
-			t.Fatalf("%q supported", v)
+	// A version is accepted in its own era only, and never when ambiguous.
+	accepted := map[string]Era{"2026-07-28": EraModern, "2025-11-25": EraLegacy, "2025-06-18": EraLegacy}
+	for _, v := range []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2099-01-01", ""} {
+		for _, era := range []Era{EraAmbiguous, EraLegacy, EraModern, Era(99)} {
+			want, ok := accepted[v]
+			if got := AcceptsVersion(v, era); got != (ok && era == want) {
+				t.Fatalf("AcceptsVersion(%q, %v) = %v", v, era, got)
+			}
 		}
 	}
 	if LatestVersion() != "2026-07-28" {

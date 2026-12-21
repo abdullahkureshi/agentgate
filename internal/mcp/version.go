@@ -36,7 +36,8 @@ type VersionInfo struct {
 	Version string
 	// Era is the revision's protocol era.
 	Era Era
-	// Supported reports whether AgentGate accepts this revision.
+	// Supported reports whether AgentGate accepts this revision, in messages
+	// of its own era only; see AcceptsVersion.
 	Supported bool
 	// BatchAllowed reports whether AgentGate accepts JSON-RPC batches under
 	// this revision. It is false for every revision: batching was removed
@@ -80,10 +81,17 @@ func SupportedVersions() []string {
 // LatestVersion returns the newest supported revision.
 func LatestVersion() string { return SupportedVersions()[0] }
 
-// IsSupported reports whether v is a supported revision.
-func IsSupported(v string) bool {
+// AcceptsVersion reports whether a message of the given era may run under
+// version v: v must be a supported revision of that same era. Pass the version
+// and era that ResolveProtocolVersion returned.
+//
+// It is the only version check on purpose. A supported version alone proves
+// nothing: _meta can name 2025-06-18, and initialize can request 2026-07-28,
+// and each would then be handled under the rules of the wrong era. An
+// ambiguous era is never accepted.
+func AcceptsVersion(v string, era Era) bool {
 	info, ok := lookup(v)
-	return ok && info.Supported
+	return ok && info.Supported && info.Era == era
 }
 
 // BatchAllowed reports whether batches are accepted under revision v. It is

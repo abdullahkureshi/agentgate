@@ -11,7 +11,7 @@
 // request's _meta) and 2025-11-25 and 2025-06-18 ("legacy": initialize
 // handshake, version negotiated once per connection). The version table is
 // data ([Versions]); [Classify] and [ResolveProtocolVersion] tell the eras
-// apart. The parser stays stateless: the caller passes in the version a
+// apart, and [AcceptsVersion] checks a version together with its era. The parser stays stateless: the caller passes in the version a
 // legacy connection negotiated.
 //
 // # Views

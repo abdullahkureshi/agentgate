@@ -132,8 +132,9 @@ func DecodeRequestMeta(params []byte) (Meta, error) {
 }
 
 // Classify returns the era of a request or notification: legacy for
-// initialize, modern when params._meta carries a protocol version string,
-// ambiguous otherwise (including malformed params, which the views reject).
+// initialize, even with malformed params; modern when params._meta carries a
+// protocol version string; ambiguous otherwise (including malformed params,
+// which the views reject).
 func Classify(method string, params []byte) Era {
 	if method == MethodInitialize {
 		return EraLegacy
@@ -163,8 +164,11 @@ func Classify(method string, params []byte) Era {
 //   - initialize itself: the version the client requests, legacy;
 //   - otherwise: "", EraAmbiguous.
 //
-// The version is not checked against the supported list; use IsSupported.
-// A malformed _meta or initialize params gives a -32602 error.
+// The version is not checked; pass it with the era to AcceptsVersion.
+// A malformed _meta or initialize params gives a -32602 error and no version.
+// The era always equals what Classify returns, except that a request without
+// a version is legacy when the connection negotiated one: initialize is legacy
+// even when its params are malformed.
 func ResolveProtocolVersion(method string, params []byte, negotiated string) (string, Era, error) {
 	if method != MethodInitialize {
 		m, err := DecodeRequestMeta(params)
@@ -181,7 +185,7 @@ func ResolveProtocolVersion(method string, params []byte, negotiated string) (st
 	}
 	p, err := DecodeInitializeParams(params)
 	if err != nil {
-		return "", EraAmbiguous, err
+		return "", EraLegacy, err
 	}
 	return p.ProtocolVersion(), EraLegacy, nil
 }

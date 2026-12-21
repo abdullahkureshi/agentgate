@@ -206,6 +206,23 @@ func TestEraConflicts(t *testing.T) {
 			t.Fatalf("key in another case: %q %v %v", v, era, err)
 		}
 	}
+	// A supported version in a message of the other era is not accepted.
+	v, era, err = ResolveProtocolVersion(MethodToolsCall, meta(`"2025-06-18"`), "")
+	if v != "2025-06-18" || era != EraModern || err != nil || AcceptsVersion(v, era) {
+		t.Fatalf("legacy version in _meta: %q %v %v", v, era, err)
+	}
+	modernInit := []byte(strings.Replace(legacyInitParams, "2025-11-25", "2026-07-28", 1))
+	v, era, err = ResolveProtocolVersion(MethodInitialize, modernInit, "")
+	if v != "2026-07-28" || era != EraLegacy || err != nil || AcceptsVersion(v, era) {
+		t.Fatalf("modern version in initialize: %q %v %v", v, era, err)
+	}
+	// Malformed initialize params: still legacy for both functions.
+	for _, bad := range []string{`{}`, `[]`, `{`, `{"protocolVersion":"2025-11-25"}`, `{"ProtocolVersion":"2025-11-25"}`} {
+		v, era, err := ResolveProtocolVersion(MethodInitialize, []byte(bad), "2025-06-18")
+		if v != "" || era != EraLegacy || !errors.Is(err, jsonrpc.ErrInvalidParams) || Classify(MethodInitialize, []byte(bad)) != era {
+			t.Fatalf("initialize with %s: %q %v %v", bad, v, era, err)
+		}
+	}
 	// Missing _meta, missing key, and the key in the wrong place.
 	for _, s := range []string{
 		`{"name":"x"}`,
@@ -243,7 +260,7 @@ func TestUnsupportedVersionFlow(t *testing.T) {
 	} {
 		req := parseRequest(t, MethodToolsList, `{"_meta":{"io.modelcontextprotocol/protocolVersion":"`+requested+`"}}`)
 		v, era, err := ResolveProtocolVersion(req.Method, req.Params, "")
-		if err != nil || era != EraModern || IsSupported(v) {
+		if err != nil || era != EraModern || AcceptsVersion(v, era) {
 			t.Fatalf("%q: %q %v %v", requested, v, era, err)
 		}
 		resp, err := jsonrpc.NewErrorResponse(req.ID, UnsupportedProtocolVersionError(v))
