@@ -61,7 +61,8 @@ type Response struct {
 	ID ID
 	// Result is the raw "result" value exactly as received.
 	Result json.RawMessage
-	Error  *Error
+	// Error of a parsed response holds the sender's own text; see Error.
+	Error *Error
 }
 
 // Kind returns KindRequest.
@@ -132,7 +133,7 @@ func parse(b []byte, lim Limits, copyInput bool) (Parsed, error) {
 		}
 		return Parsed{Message: m}, nil
 	case '[':
-		elems := splitArray(b, i)
+		elems := splitArray(b, i, lim.MaxBatchElements)
 		if len(elems) == 0 {
 			return Parsed{}, &Rejection{ID: NullID(), Err: invalidReq(msgEmptyBatch)}
 		}

@@ -493,8 +493,9 @@ func splitObject(b []byte, i int) []Member {
 }
 
 // splitArray returns the elements of the validated array that starts at
-// b[i] (after whitespace).
-func splitArray(b []byte, i int) [][]byte {
+// b[i] (after whitespace). With a positive limit it stops after limit+1
+// elements: enough to see that the array is too long, without building the rest.
+func splitArray(b []byte, i, limit int) [][]byte {
 	i = skipWS(b, i) + 1
 	i = skipWS(b, i)
 	if b[i] == ']' {
@@ -505,7 +506,7 @@ func splitArray(b []byte, i int) [][]byte {
 		ve := skipValue(b, i)
 		es = append(es, b[i:ve:ve])
 		i = skipWS(b, ve)
-		if b[i] != ',' {
+		if b[i] != ',' || (limit > 0 && len(es) > limit) {
 			return es
 		}
 		i = skipWS(b, i+1)

@@ -49,7 +49,7 @@ func SplitArray(raw []byte) ([][]byte, error) {
 	if raw[skipWS(raw, 0)] != '[' {
 		return nil, ErrNotArray
 	}
-	return splitArray(raw, 0), nil
+	return splitArray(raw, 0, 0), nil
 }
 
 // UnquoteString decodes v when it is a valid JSON string token, quotes
@@ -59,6 +59,13 @@ func UnquoteString(v []byte) (string, bool) {
 		return "", false
 	}
 	return unquote(v)
+}
+
+// ValidIDToken reports whether v is a JSON token that a message ID can have: a
+// string, or an integer of at most 20 digits without fraction or exponent.
+// MCP uses the same type for progress tokens and subscription IDs.
+func ValidIDToken(v []byte) bool {
+	return validate(v, 1) == nil && validRequestID(ID{raw: string(v)})
 }
 
 // AppendQuoted appends s to dst as a JSON string. Invalid UTF-8 bytes are

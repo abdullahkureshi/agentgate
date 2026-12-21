@@ -28,8 +28,13 @@ const (
 
 // Error is a JSON-RPC 2.0 error object.
 //
-// Message must come from a fixed template. Never put request data, upstream
-// text or secrets into it.
+// In an error the gateway creates, Message comes from a fixed template: never
+// put request data, upstream text or secrets into it.
+//
+// In a response from Parse, Message and Data are the sender's own text and
+// untrusted. Error returns that Message, so do not log such an error or wrap it
+// into another one, and scan Message and Data like a tool result before they
+// reach the model.
 type Error struct {
 	Code    int
 	Message string
@@ -37,7 +42,7 @@ type Error struct {
 	Data json.RawMessage
 }
 
-// Error returns the message.
+// Error returns the message, which is untrusted in a parsed response.
 func (e *Error) Error() string { return e.Message }
 
 // Is reports whether target is an *Error with the same code, so that

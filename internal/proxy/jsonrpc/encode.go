@@ -34,7 +34,8 @@ func Encode(m Message) ([]byte, error) {
 }
 
 // EncodeBatch writes the batch as a JSON array in element order, on one line
-// like Encode. It fails if an element is a rejection: rejected elements have no message to forward.
+// like Encode. It fails if an element is a rejection: rejected elements have no
+// message to forward.
 func EncodeBatch(b *Batch) ([]byte, error) {
 	if b == nil || len(b.Elements) == 0 {
 		return nil, ErrEncode
@@ -56,8 +57,8 @@ func EncodeBatch(b *Batch) ([]byte, error) {
 }
 
 // BatchResponse writes the responses to a batch as one JSON array on one
-// line, skipping nil entries (the notifications, which get no response). It returns nil
-// and no error when nothing is left: then nothing must be sent.
+// line, skipping nil entries (the notifications, which get no response). It
+// returns nil and no error when nothing is left: then nothing must be sent.
 func BatchResponse(rs []*Response) ([]byte, error) {
 	var out []byte
 	for _, r := range rs {
@@ -79,6 +80,10 @@ func BatchResponse(rs []*Response) ([]byte, error) {
 	}
 	return append(out, ']'), nil
 }
+
+// The MarshalJSON methods let a message be part of a larger JSON value. Use
+// Encode to forward one: json.Marshal compacts and HTML-escapes their output,
+// so the bytes change although the value does not.
 
 // MarshalJSON implements json.Marshaler with Encode.
 func (r *Request) MarshalJSON() ([]byte, error) { return Encode(r) }

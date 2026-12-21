@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -562,6 +563,35 @@ func TestUTF8(t *testing.T) {
 		t.Fatalf("params = %s", req.Params)
 	}
 	assertRoundTrip(t, []byte(in))
+}
+
+// TestOversizedBatchIsCheap checks that a batch over the element limit is
+// rejected without first building every element.
+func TestOversizedBatchIsCheap(t *testing.T) {
+	in := []byte("[" + strings.Repeat("1,", DefaultMaxMessageBytes/2-2) + "1]")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := Parse(in, Limits{})
+	runtime.ReadMemStats(&after)
+	if rej := rejection(t, err); rej.Err.Message != "invalid request: batch exceeds 100 elements" {
+		t.Fatalf("rejection = %v", err)
+	}
+	if got, limit := after.TotalAlloc-before.TotalAlloc, uint64(4*len(in)); got > limit {
+		t.Fatalf("rejecting a %d byte batch allocated %d bytes, want at most %d", len(in), got, limit)
+	}
+}
+
+func TestValidIDToken(t *testing.T) {
+	for _, v := range []string{`"a"`, `""`, `0`, `-1`, `9007199254740993`, "\"\\u0041\""} {
+		if !ValidIDToken([]byte(v)) {
+			t.Errorf("%s rejected", v)
+		}
+	}
+	for _, v := range []string{``, `null`, `true`, `{}`, `[1]`, `1.0`, `1e2`, `-0`, `01`, `1 2`, `"a`, strings.Repeat("1", 21)} {
+		if ValidIDToken([]byte(v)) {
+			t.Errorf("%s accepted", v)
+		}
+	}
 }
 
 func TestBatches(t *testing.T) {
