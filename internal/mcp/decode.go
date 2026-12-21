@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc"
 )
@@ -42,6 +43,7 @@ const (
 	wantComplete       = `"complete"`
 	wantInputRequired  = `"input_required"`
 	wantPresent        = "present"
+	wantExactName      = "spelled exactly, without case variants"
 	wantTextOrBlob     = `exactly one of "text" or "blob"`
 	msgParamsNotObject = "invalid params: params must be an object"
 	msgResultNotObject = "invalid result: result must be an object"
@@ -99,8 +101,37 @@ func (d *decoder) adopt(c *decoder) {
 	}
 }
 
+// get returns the raw value of the member key. Views must read every member
+// through get, directly or through the typed readers below, because it also
+// rejects case variants: another member whose name equals key under Unicode
+// case folding ("Name", or "argument\u017f" for "arguments"). A peer that
+// matches names case-insensitively, as encoding/json does, would read that
+// member instead of the one AgentGate inspects. The error names key only,
+// never the variant.
+func (d *decoder) get(key string) ([]byte, bool) {
+	var v []byte
+	found := false
+	for _, m := range d.obj.members {
+		if m.Key == key {
+			v, found = m.Value, true
+		} else if strings.EqualFold(m.Key, key) {
+			d.fail(key, wantExactName)
+			return nil, false
+		}
+	}
+	return v, found
+}
+
+// known rejects case variants of members that the protocol defines at this
+// level but that the view does not read, or reads only in some cases.
+func (d *decoder) known(keys ...string) {
+	for _, key := range keys {
+		d.get(key)
+	}
+}
+
 func (d *decoder) str(key string, required bool, want string) (string, bool) {
-	v, ok := d.obj.Get(key)
+	v, ok := d.get(key)
 	if !ok {
 		if required {
 			d.fail(key, want)
@@ -116,7 +147,7 @@ func (d *decoder) str(key string, required bool, want string) (string, bool) {
 }
 
 func (d *decoder) object(key string, required bool) (Object, bool) {
-	v, ok := d.obj.Get(key)
+	v, ok := d.get(key)
 	if !ok {
 		if required {
 			d.fail(key, wantObject)
@@ -136,7 +167,7 @@ func (d *decoder) object(key string, required bool) (Object, bool) {
 }
 
 func (d *decoder) array(key string, required bool) ([][]byte, bool) {
-	v, ok := d.obj.Get(key)
+	v, ok := d.get(key)
 	if !ok {
 		if required {
 			d.fail(key, wantArray)
@@ -157,7 +188,7 @@ func (d *decoder) array(key string, required bool) ([][]byte, bool) {
 
 // boolean returns nil when the member is absent.
 func (d *decoder) boolean(key string) *bool {
-	v, ok := d.obj.Get(key)
+	v, ok := d.get(key)
 	if !ok {
 		return nil
 	}
@@ -176,7 +207,7 @@ func (d *decoder) boolean(key string) *bool {
 // nonNegative reads a non-negative JSON number, floored and capped at
 // math.MaxInt64.
 func (d *decoder) nonNegative(key string) (int64, bool) {
-	v, ok := d.obj.Get(key)
+	v, ok := d.get(key)
 	if !ok {
 		return 0, false
 	}
@@ -194,9 +225,6 @@ func (d *decoder) nonNegative(key string) (int64, bool) {
 	}
 	return int64(f), true
 }
-
-// raw returns the raw value of key.
-func (d *decoder) raw(key string) ([]byte, bool) { return d.obj.Get(key) }
 
 // implementation decodes an Implementation object (clientInfo, serverInfo).
 func (d *decoder) implementation(key string, required bool) (Implementation, bool) {

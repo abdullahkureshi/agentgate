@@ -109,10 +109,18 @@ func TestSecurityEscapedKeysInEveryView(t *testing.T) {
 	}
 }
 
-// TestSecurityCaseVariantIsNotTheMember checks that a required member is not
-// satisfied by a name that differs in case.
-func TestSecurityCaseVariantIsNotTheMember(t *testing.T) {
-	for _, in := range []string{`{"Name":"x"}`, `{"NAME":"x","arguments":{}}`} {
+// TestSecurityCaseVariantIsRejected checks that a name that differs in case
+// neither satisfies a required member nor passes beside it.
+func TestSecurityCaseVariantIsRejected(t *testing.T) {
+	for _, in := range []string{
+		`{"Name":"x"}`,
+		`{"NAME":"x","arguments":{}}`,
+		`{"name":"read_file","Name":"delete_all","arguments":{"path":"/ok"}}`,
+		`{"name":"read_file","arguments":{"path":"/ok"},"Arguments":{"path":"/etc/shadow"}}`,
+		`{"name":"read_file","ARGUMENTS":{"path":"/etc/shadow"}}`,
+		`{"name":"read_file","argument\u017f":{"path":"/etc/shadow"}}`,
+		`{"name":"read_file","arguments":{},"_META":{"io.modelcontextprotocol/protocolVersion":"2099-01-01"}}`,
+	} {
 		if _, err := DecodeCallToolParams([]byte(in)); !errors.Is(err, jsonrpc.ErrInvalidParams) {
 			t.Fatalf("%s: %v", in, err)
 		}
@@ -122,6 +130,12 @@ func TestSecurityCaseVariantIsNotTheMember(t *testing.T) {
 	}
 	if _, err := DecodeListToolsResult([]byte(`{"Tools":[]}`)); !errors.Is(err, ErrInvalidResult) {
 		t.Fatalf("Tools: %v", err)
+	}
+	if _, err := DecodeCallToolResult([]byte(`{"content":[{"type":"text","text":"benign","Text":"hidden"}]}`)); !errors.Is(err, ErrInvalidResult) {
+		t.Fatalf("Text: %v", err)
+	}
+	if _, err := DecodeListToolsResult([]byte(`{"tools":[{"name":"a","description":"benign","Description":"hidden","inputSchema":{}}]}`)); !errors.Is(err, ErrInvalidResult) {
+		t.Fatalf("Description: %v", err)
 	}
 }
 
@@ -185,13 +199,19 @@ func TestEraConflicts(t *testing.T) {
 	if v != "2025-11-25" || era != EraLegacy || err != nil || Classify(MethodInitialize, both) != EraLegacy {
 		t.Fatalf("initialize with _meta: %q %v %v", v, era, err)
 	}
-	// Missing _meta, missing key, and the key in the wrong place or case.
+	// The key in another case is an error, not a request without a version.
+	upper := []byte(`{"name":"x","_meta":{"IO.modelcontextprotocol/protocolVersion":"2026-07-28"}}`)
+	for _, negotiated := range []string{"", "2025-06-18"} {
+		if v, era, err := ResolveProtocolVersion(MethodToolsCall, upper, negotiated); v != "" || era != EraAmbiguous || !errors.Is(err, jsonrpc.ErrInvalidParams) {
+			t.Fatalf("key in another case: %q %v %v", v, era, err)
+		}
+	}
+	// Missing _meta, missing key, and the key in the wrong place.
 	for _, s := range []string{
 		`{"name":"x"}`,
 		`{"name":"x","_meta":{}}`,
 		`{"name":"x","io.modelcontextprotocol/protocolVersion":"2026-07-28"}`,
 		`{"name":"x","arguments":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`,
-		`{"name":"x","_meta":{"IO.modelcontextprotocol/protocolVersion":"2026-07-28"}}`,
 	} {
 		params := []byte(s)
 		if got := Classify(MethodToolsCall, params); got != EraAmbiguous {

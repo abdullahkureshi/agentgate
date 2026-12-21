@@ -56,7 +56,7 @@ func (c cache) CacheScope() (CacheScope, bool) { return c.scope, c.hasScope }
 func (d *decoder) cache(required bool) cache {
 	var c cache
 	c.ttlMs, c.hasTTL = d.nonNegative("ttlMs")
-	if !c.hasTTL && required && !d.obj.Has("ttlMs") {
+	if !c.hasTTL && required {
 		d.fail("ttlMs", wantNonNegative)
 	}
 	if s, ok := d.str("cacheScope", required, wantCacheScope); ok {

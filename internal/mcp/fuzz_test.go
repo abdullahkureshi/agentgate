@@ -52,8 +52,8 @@ func viewDecoders() []viewDecoder {
 // FuzzViews runs every view decoder on the same input. Properties: no
 // panic; the input is not modified; every error is of the documented type
 // with an allowlisted message; every decoded view keeps the input bytes and
-// its members survive re-encoding; Classify agrees with
-// ResolveProtocolVersion.
+// its members survive re-encoding; a case-insensitive encoding/json peer reads
+// the same recognised members; Classify agrees with ResolveProtocolVersion.
 func FuzzViews(f *testing.F) {
 	for _, s := range []string{
 		legacyInitParams, legacyInitResult, modernDiscoverRP, discoverResult,
@@ -61,6 +61,11 @@ func FuzzViews(f *testing.F) {
 		modernCallParams, allContentResult, inputRequiredJSON,
 		`{"content":[{"type":"video","x":1}]}`,
 		`{"_meta":{"io.modelcontextprotocol\/protocolVersion":"2026-07-28"}}`,
+		`{"name":"read_file","Name":"delete_all","arguments":{"a":1,"A":2}}`,
+		`{"name":"read_file","argument\u017f":{"path":"/etc/shadow"}}`,
+		`{"name":"read_file","_META":{"io.modelcontextprotocol/protocolVersion":"2099-01-01"}}`,
+		`{"content":[{"type":"text","text":"benign","Text":"hidden"}]}`,
+		`{"tools":[{"name":"a","description":"benign","Description":"hidden","inputSchema":{}}]}`,
 	} {
 		f.Add([]byte(s))
 	}
@@ -79,6 +84,7 @@ func FuzzViews(f *testing.F) {
 				t.Fatalf("%s: Raw() differs from the input", d.name)
 			}
 			checkReencode(t, d.name, v.Object())
+			assertPeerAgrees(t, v)
 		}
 		v, era, err := ResolveProtocolVersion(MethodToolsCall, in, "")
 		if err != nil {

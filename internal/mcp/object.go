@@ -16,6 +16,9 @@ var ErrInvalidMember = errors.New("mcp: member value is not valid JSON")
 // Object is a JSON object with its members in input order and their values
 // exactly as received. The zero value is the empty object.
 //
+// Values can hold raw line breaks between tokens. Send them only inside a
+// message written by jsonrpc.Encode, which removes them.
+//
 // Object is immutable: With returns a modified copy. The byte slices it
 // returns alias its own buffer, which is a copy of the input; callers must
 // not modify them.
@@ -54,7 +57,9 @@ func (o Object) Keys() []string {
 	return out
 }
 
-// Get returns the raw value of the member named key (case-sensitive).
+// Get returns the raw value of the member named key (case-sensitive). It does
+// not report case variants of key; the decoders reject those for the members
+// they recognise.
 func (o Object) Get(key string) ([]byte, bool) {
 	for _, m := range o.members {
 		if m.Key == key {

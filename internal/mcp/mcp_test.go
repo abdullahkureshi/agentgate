@@ -734,7 +734,7 @@ func TestInvalidViews(t *testing.T) {
 var viewMessage = regexp.MustCompile(`^(invalid params: params must be an object|invalid result: result must be an object|invalid (params|result): "[A-Za-z_./\[\]0-9]+" must be (` + strings.Join([]string{
 	wantString, wantNonEmpty, wantVersion, wantObject, wantArray, wantObjectArray, wantStringArray, wantBool,
 	wantNonNegative, regexp.QuoteMeta(wantCacheScope), regexp.QuoteMeta(wantComplete), regexp.QuoteMeta(wantInputRequired),
-	wantPresent, regexp.QuoteMeta(wantTextOrBlob),
+	wantPresent, wantExactName, regexp.QuoteMeta(wantTextOrBlob),
 }, "|") + `))$`)
 
 // fieldNames are the only member names a view error may mention.
@@ -747,7 +747,7 @@ func init() {
 		"resultType", "inputSchema", "outputSchema", "annotations", "readOnlyHint", "destructiveHint",
 		"idempotentHint", "openWorldHint", "nextCursor", "ttlMs", "cacheScope", "content", "isError", "type",
 		"text", "data", "mimeType", "uri", "resource", "blob", "supportedVersions", "inputRequests",
-		"reservedMetaKey", MetaTraceparent, MetaTracestate, MetaBaggage,
+		"reservedMetaKey", MetaTraceparent, MetaTracestate, MetaBaggage, MetaProgressToken, "structuredContent",
 	} {
 		fieldNames[n] = true
 	}
@@ -788,7 +788,7 @@ func checkViewError(t testing.TB, err error) {
 // splitPath splits a member path on dots. Reserved _meta keys contain
 // dots, so they are replaced by a placeholder first.
 func splitPath(p string) []string {
-	for _, k := range []string{MetaProtocolVersion, MetaClientCapabilities, MetaClientInfo, MetaServerInfo, MetaLogLevel} {
+	for _, k := range []string{MetaProtocolVersion, MetaClientCapabilities, MetaClientInfo, MetaServerInfo, MetaLogLevel, MetaSubscriptionID} {
 		p = strings.ReplaceAll(p, k, "reservedMetaKey")
 	}
 	return strings.Split(p, ".")

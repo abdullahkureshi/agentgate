@@ -86,6 +86,7 @@ func (d *decoder) meta() Meta {
 	}
 	c := d.child("_meta", obj)
 	m := Meta{obj: obj}
+	c.known(MetaProgressToken, MetaSubscriptionID) // read raw, by the accessors
 	if v, ok := c.str(MetaProtocolVersion, false, wantVersion); ok {
 		m.protocolVersion, m.has = v, m.has|hasProtocolVersion
 	}

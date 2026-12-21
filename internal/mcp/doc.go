@@ -35,6 +35,13 @@
 // an unmodified view writes them back unchanged. [Object.With] returns a
 // modified copy for later redaction and filtering stages.
 //
+// Member names are matched exactly. A member that differs from a name the view
+// recognises only in case ("Name" beside or instead of "name") is an error at
+// every level the view reads, because a peer that ignores case would act on a
+// value AgentGate did not inspect. Free-form values (arguments, JSON Schemas,
+// structuredContent, inputResponses, inputRequests and client capabilities)
+// are not restricted.
+//
 // Views never decode base64 data, resolve URIs or validate JSON Schemas.
 // Content that reaches the model, such as instructions, tool descriptions,
 // content blocks and input requests, is exposed so detectors can scan it.

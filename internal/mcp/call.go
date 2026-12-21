@@ -26,7 +26,7 @@ func DecodeCallToolParams(raw []byte) (*CallToolParams, error) {
 	}
 	p := &CallToolParams{obj: d.obj}
 	p.name, _ = d.str("name", true, wantNonEmpty)
-	if args, ok := d.raw("arguments"); ok {
+	if args, ok := d.get("arguments"); ok {
 		if args[0] != '{' {
 			d.fail("arguments", wantObject)
 		}
@@ -128,7 +128,7 @@ func DecodeCallToolResult(raw []byte) (*CallToolResult, error) {
 			r.content = append(r.content, b)
 		}
 	}
-	r.structured, _ = d.raw("structuredContent")
+	r.structured, _ = d.get("structuredContent")
 	if b := d.boolean("isError"); b != nil {
 		r.isError = *b
 	}
@@ -194,6 +194,9 @@ type ContentBlock struct {
 
 func decodeContentBlock(d *decoder) ContentBlock {
 	b := ContentBlock{obj: d.obj}
+	// The type decides which members are read below. A case variant of any
+	// other one is still rejected, so a peer cannot see a text the view missed.
+	d.known("text", "data", "mimeType", "uri", "name", "title", "description", "resource", "annotations", "_meta")
 	b.typeName, _ = d.str("type", true, wantString)
 	switch ContentType(b.typeName) {
 	case ContentText:
@@ -213,6 +216,7 @@ func decodeContentBlock(d *decoder) ContentBlock {
 		if obj, ok := d.object("resource", true); ok {
 			b.resource = obj
 			c := d.child("resource", obj)
+			c.known("_meta")
 			b.uri, _ = c.str("uri", true, wantString)
 			b.mimeType, _ = c.str("mimeType", false, wantString)
 			b.text, b.hasText = c.str("text", false, wantString)
