@@ -201,3 +201,65 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** `policy.bundle` follows the credential rules of `upstreams[].url`, also for passwords with a slash and for the scp form. Only the bare user `git` over ssh is accepted. A location that can be read as `user:password@host` is rejected, except when the "password" is a port number followed by a path, as in `https://host:8443/path@v1`.
 - **Reason:** the file must not hold secrets, and a user name without a password is often a token.
 - **Alternatives:** accept any user name in the scp form (`TOKEN@host:path` would pass); reject every `@` (refs such as `path@v1` are common).
+
+## 2026-12-19 | T-02 | MCP revisions supported: 2026-07-28 (modern), 2025-11-25 and 2025-06-18 (legacy), dual-era
+
+- **Decision:** the gateway supports MCP 2026-07-28 (stateless: protocol version and client capabilities in every request's `_meta`) and the two `initialize`-handshake revisions 2025-11-25 and 2025-06-18. 2025-03-26 and 2024-11-05 are known but unsupported. The versions are one data table in `internal/mcp`. A request is classified as legacy (`initialize`), modern (`_meta` protocol version) or ambiguous; what to do with ambiguous traffic is left to the transports.
+- **Reason:** 2026-07-28 is the current revision (checked on 2026-12-16), clients and servers of the handshake era are still in use, and the spec's compatibility row asks for "2025-06-18 and later".
+- **Sources:** <https://modelcontextprotocol.io/specification/versioning>, <https://modelcontextprotocol.io/specification/2026-07-28/changelog>, <https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning>, <https://modelcontextprotocol.io/specification/2026-07-28/schema> (schema checked on 2026-12-19).
+- **Consequence:** modern traffic has no protocol session, so the gateway's own session key (rate limits, behavioural rules) comes from identity plus connection, never from `Mcp-Session-Id`. An ADR on protocol eras is needed before T-04 and T-06.
+- **Alternatives:** legacy revisions only (cannot serve current clients); 2026-07-28 only (breaks existing servers).
+
+## 2026-12-19 | T-02 | Strict JSON-RPC parsing
+
+- **Decision:** the parser is stricter than JSON-RPC 2.0 and `encoding/json`:
+  - duplicate object keys at any depth (compared after unescaping), invalid UTF-8, unpaired surrogates, a byte order mark, trailing data and nesting deeper than 64 are parse errors (-32700);
+  - a message over the size limit (default 1 MiB) is -32600 and is never decoded. Limits are passed per call, so requests and responses can have different ones;
+  - request IDs are strings or integers of at most 20 digits; `null`, fractions, exponents and `-0` are rejected. The ID token is kept exactly as received;
+  - every batch is parsed, then rejected with a single -32600 and a null ID, because no supported MCP revision has batching;
+  - an error response without an `id` is read as `id: null`, which the MCP schema allows;
+  - unknown envelope members are dropped; unknown members inside `params` and `result` are kept byte-exact (narrowed on 2026-12-21, see below);
+  - `"arguments": null` and a non-object `inputResponses` are -32602;
+  - `inputSchema.type` is not checked by the parser; schema checks belong to T-09 and T-16.
+- **Reason:** if the gateway reads a message differently from the server behind it, an attacker can show policy one call and execute another. Rejecting ambiguous input closes that gap and fails closed.
+- **Consequence:** the views validate their input again instead of trusting the caller, so a `tools/call` is scanned twice. On a laptop (i5-13420H), parsing plus decoding 64 KiB took 0.11 to 0.13 ms for one long string and 0.41 to 1.14 ms (median 0.51 ms) for a thousand small objects, against a 0.5 ms target (five runs each, 2026-12-21). The spread shows a noisy machine; T-29 measures this properly. Skipping the second pass for already parsed messages is a possible optimisation.
+- **Alternatives:** `encoding/json` with struct tags (silently keeps the last duplicate key, matches names case-insensitively and replaces invalid UTF-8); forwarding a re-serialised message (changes bytes that clients and servers may depend on).
+
+## 2026-12-21 | T-02 | Case variants of recognised members are rejected
+
+- **Decision:** wherever a view in `internal/mcp` reads named members (params, results, `_meta`, client and server info, server capabilities, tools, tool and content annotations, content blocks, embedded resources), a member whose name differs from a recognised one but is equal under Unicode simple case folding is an error: -32602 for params, an invalid result otherwise. The error names the recognised member, never the variant. One accessor that all views use makes the check, so new views get it by default. It also covers members the protocol defines but no accessor returns by name (`task`, `icons`, `execution`, `audience`, `priority`, `lastModified`, `size` and the other server capabilities). Free-form values (`arguments`, JSON Schemas, `structuredContent`, `inputResponses`, `inputRequests`, client capabilities) are not restricted. All other unknown members are still kept.
+- **Reason:** `{"name":"read_file","Name":"delete_all"}` was inspected as `read_file`, but a peer that matches names case-insensitively (Go's `encoding/json` does) runs `delete_all`. The same trick hid arguments, result text and tool descriptions. ASCII case is not enough: `encoding/json` also reads `argument\u017f` (long s) as `arguments`.
+- **Known limits:**
+  - Case variants inside `arguments` pass: `{"path":"/w/ok","PATH":"/etc/shadow"}` is accepted, because `a` and `A` can both be real argument names. A tool that ignores case may open the second path while a policy on `arguments.path` sees the first. The argument rules (T-09) and the policy input must reject or flag an arguments object that has two keys equal under case folding, or a key that equals a schema property only under case folding.
+  - `Object.Get` matches one exact name and does not look for variants, because objects also hold free-form values. A stage that acts on a member without an accessor needs a decoder for it.
+  - Peers that normalise names in other ways, for example by ignoring underscores, are not covered.
+- **Alternatives:** drop unknown members (loses extensions); rewrite the message from the view (changes bytes that peers may depend on); let the last variant win (peers do not agree on which one wins).
+
+## 2026-12-21 | T-02 | Encoded messages are always one line
+
+- **Decision:** `jsonrpc.Encode`, `EncodeBatch` and `BatchResponse` replace every raw CR and LF with one space, for every transport. All other bytes of IDs, `params`, `result` and `error.data` stay as received.
+- **Reason:** MCP's stdio transport frames messages by newline, but JSON allows line breaks between tokens. A single HTTP request could hold a second `tools/call` on a line of its own, which a stdio server would run without inspection. In valid JSON a raw CR or LF is only ever whitespace between tokens (inside strings it must be escaped), so the value and the length do not change.
+- **Alternatives:** reject messages with line breaks (breaks clients that send formatted JSON over HTTP); a separate encoder for stdio (easy to forget, and the failure is a policy bypass); compact the JSON (changes more bytes for no extra safety).
+
+## 2026-12-21 | T-02 | A protocol version is accepted only in its own era
+
+- **Decision:** `mcp.AcceptsVersion(version, era)` is the only version check; there is no function that checks a version alone. It needs a supported revision whose era is the era of the message. `initialize` counts as legacy even when its params are malformed.
+- **Reason:** `_meta` can name 2025-06-18 and `initialize` can request 2026-07-28. Both are supported revisions, but accepting them there would run a message under the rules of the wrong era.
+- **Consequence:** the unsupported-version error lists every supported revision, but when it refuses one of them because of the era, it lists only the revisions of the message's era. Otherwise a client that picks a version from the list could retry the refused one without end.
+- **Alternatives:** document that callers must compare eras themselves (easy to miss in T-04 and T-06).
+
+## 2026-12-21 | T-02 | A result has one meaning
+
+- **Decision:** every result decoder in `internal/mcp` accepts only its own kind of result:
+  - `resultType` must be absent, `complete` or `input_required`, and must match the decoder. Any other value is an error, also for the function that only peeks at it;
+  - a member that the supported MCP revisions define for another type of result is an error, in any spelling: for example `content` or `tools` in an `input_required` result, or `inputRequests` beside `content`. The list covers all server results in the three JSON Schemas, including prompts, resources, completions and tasks;
+  - members that no result type defines are extensions and are still kept.
+- **Reason:** `resultType` exists only in 2026-07-28. An `input_required` result with a `content` member was accepted, its text was exposed by no view, and a legacy client, which ignores `resultType`, would show that text to the model. MCP itself says that an unrecognised `resultType` must be considered invalid; the schemas do allow extra members, so refusing the known ones is our own, stricter rule.
+- **Consequence:** a server that adds a member with one of these names to a result it does not belong to is refused, even when it means no harm. Some of the names are common words (`status`, `description`, `ttl`). An extension that adds a `resultType` value needs a decoder before it can pass. The views do not know the era of a connection, so the transports (T-05, T-06) must refuse `input_required` on a legacy connection.
+- **Alternatives:** expose the extra members and leave the check to detectors (each stage would have to remember it); list only the members of the results that have a view today (a later view would open the gap again); remove the members from the result (changes bytes and hides the attack).
+
+## 2026-12-21 | T-02 | Progress tokens and subscription IDs follow the message ID rules
+
+- **Decision:** `progressToken` and `io.modelcontextprotocol/subscriptionId` in `_meta` must be a string or an integer of at most 20 digits without fraction or exponent.
+- **Reason:** the MCP JSON Schemas give both the types string and integer (the TypeScript type says `number`), and a subscription ID is the ID of a request. The transports will use both as keys, where objects, arrays and several spellings of one number would be a problem.
+- **Alternatives:** accept any number (`1`, `1.0` and `1e0` would be three keys for one token).

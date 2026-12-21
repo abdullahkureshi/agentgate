@@ -4,13 +4,14 @@
 GO ?= go
 GOLANGCI_LINT ?= golangci-lint
 ACTIONLINT ?= actionlint
+FUZZTIME ?= 30s
 
 help:
 	@echo "Targets:"
 	@echo "  lint           golangci-lint (with gofmt) and actionlint"
 	@echo "  test           go test -race ./..."
 	@echo "  version-check  check that -ldflags sets the version string"
-	@echo "  fuzz           short fuzz run (stub until T-02)"
+	@echo "  fuzz           fuzz each parser target for FUZZTIME (default 30s)"
 
 # CI runs lint-go through golangci-lint-action and lint-actions through make;
 # keep the two in sync.
@@ -32,6 +33,9 @@ test:
 version-check:
 	$(GO) run -ldflags "-X main.version=ldflags-check" ./cmd/agentgate --version | grep -qx "agentgate ldflags-check"
 
-# Stub: T-02 adds the first fuzz target.
+# go test fuzzes one target per run. Override the time per target with
+# FUZZTIME, for example: make fuzz FUZZTIME=2m
 fuzz:
-	@echo "fuzz: stub, no fuzz targets exist yet (first one arrives in T-02)"
+	$(GO) test -run='^$$' -fuzz='^FuzzParse$$' -fuzztime=$(FUZZTIME) ./internal/proxy/jsonrpc
+	$(GO) test -run='^$$' -fuzz='^FuzzViews$$' -fuzztime=$(FUZZTIME) ./internal/mcp
+	$(GO) test -run='^$$' -fuzz='^FuzzLoad$$' -fuzztime=$(FUZZTIME) ./internal/config

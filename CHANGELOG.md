@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Repository skeleton: Go module `github.com/abdullahkureshi/agentgate`, the folder layout from the spec, Apache-2.0 licence, `.gitignore`, `.gitattributes`, `.editorconfig`, `.gitleaks.toml` and `.golangci.yml` (T-00).
 - `agentgate --version` prints `agentgate <version>`. The version is set at build time with `-ldflags "-X main.version=..."` and is `dev` otherwise (T-00).
 - `agentgate` rejects unexpected positional arguments, for example `agentgate --version extra`: it names them on stderr, prints usage and exits with code 2 (T-00).
-- Makefile targets: `lint` (golangci-lint with gofmt, and actionlint on the workflows), `test` (`go test -race ./...`), `version-check` (checks that `-ldflags` sets the version), `fuzz` (stub until T-02) and `help`, the default target (T-00).
+- Makefile targets: `lint` (golangci-lint with gofmt, and actionlint on the workflows), `test` (`go test -race ./...`), `version-check` (checks that `-ldflags` sets the version), `fuzz` and `help`, the default target (T-00).
 - CI workflow for pull requests and pushes to `main`: lint, race tests with the version check, Gitleaks and Semgrep (`p/default`, `p/golang`). Actions are pinned by commit SHA, the Semgrep container by digest, and every job has read-only permissions (T-00).
 - Dependabot configuration for GitHub Actions and Go modules: weekly, only for versions published at least 7 days earlier (T-00).
 - Architecture overview `docs/ARCHITECTURE.md`: components, trust boundaries, the seven-stage decision sequence, the package map and import rules, data flow per MCP method, scaling and the latency budget (T-01).
@@ -22,3 +22,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `fail_open` switch from ADR-003: requires a reason and an `until` at most 7 days after startup (T-03).
 - `agentgate config validate <file>` prints `OK` or every problem and exits 2 for an invalid file (T-03).
 - `examples/gateway.yaml` (the example from the specification) and the configuration reference `docs/configuration.md` (T-03).
+- `internal/proxy/jsonrpc`: strict JSON-RPC 2.0 parser and encoder with size (1 MiB by default), depth and batch limits. It rejects duplicate keys, invalid UTF-8 and other input that two parsers could read differently, and keeps IDs, `params` and `result` byte-exact. Encoded messages are always one line: raw line breaks between tokens become spaces, so one message cannot become several on stdio (T-02).
+- `internal/mcp`: typed views of `initialize`, `server/discover`, `tools/list` and `tools/call` for MCP 2026-07-28, 2025-11-25 and 2025-06-18, with `_meta` accessors, protocol era classification, a version check that includes the era, and the unsupported-version error. Unknown members are preserved, but case variants of recognised members (`Name` for `name`) are rejected, and so are results that carry an unknown `resultType` or members of another type of result (T-02).
+- `make fuzz` runs the `FuzzParse`, `FuzzViews` and `FuzzLoad` fuzz targets, 30 s each by default; set `FUZZTIME` to change it (T-02).
