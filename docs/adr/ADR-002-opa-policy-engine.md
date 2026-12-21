@@ -26,7 +26,7 @@ Use [Open Policy Agent](https://www.openpolicyagent.org/) embedded as a Go libra
   ```go
   // Evaluator decides one call. Implementations must be safe for concurrent use.
   // Evaluate returns an error only when it cannot evaluate at all (no bundle
-  // loaded); that error wraps pipeline.ErrUnavailable. An evaluation error,
+  // loaded); that error is made with pipeline.Unavailable. An evaluation error,
   // a conflict or an undefined decision is a deny Result, never an error.
   type Evaluator interface {
   	Evaluate(ctx context.Context, in Input) (Result, error)

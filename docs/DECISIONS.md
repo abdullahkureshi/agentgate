@@ -87,11 +87,15 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 
 ## 2026-12-16 | T-01 | Interceptor errors mean an unavailable dependency
 
+> Superseded in part on 2026-12-21 by "Points where the pipeline is stricter than ADR-004" (T-04): an error counts only when it is itself marked with `pipeline.Unavailable`; wrapping or joining `ErrUnavailable` is not enough.
+
 - **Decision:** an interceptor returns an error only when a dependency it needs is unavailable (sidecar, Redis or approval channel unreachable or timed out; policy bundle, rule pack or pin file not loaded), and that error wraps `pipeline.ErrUnavailable`. Failures caused by the call's content or by policy logic (a Rego evaluation or conflict error, an undefined or unknown decision, a payload the normaliser or a detector cannot process, a schema mismatch, an oversized value) are returned as `deny` with a rule ID such as `policy.eval_error` or `detect.unprocessable`. Only errors that wrap `ErrUnavailable` can be let through by fail-open; any other error denies. ADR-004, `Run` steps 5 and 7, is authoritative.
 - **Reason:** fail-open exists for outages. If content failures were errors, a crafted payload (or a tool definition that raises the injection score until the example policy's `decision` conflicts) could switch off the check that inspects it whenever fail-open is on. Making unavailability the marked case means an unclassified failure fails closed.
 - **Alternatives:** a written rule with no marker (a plain error from a content failure would still become `allow`); a marker for content failures instead (an interceptor that forgets it would fail open).
 
 ## 2026-12-16 | T-01 | MCP methods other than tools are denied by default
+
+> Superseded in part on 2026-12-21 by [ADR-005](adr/ADR-005-mcp-protocol-eras.md), rule 8: `server/discover` is relayed, the results of `initialize` and `server/discover` are scanned, and a `tools/*` notification is denied.
 
 - **Decision:** the pipeline, not each stage, routes by method (ADR-004, `Run` step 15). `initialize`, `ping` and the lifecycle notifications pass through authentication and audit; `tools/list` and `tools/call` go through the full pipeline; `resources/*`, `prompts/*`, `completion/*`, server-to-client requests (sampling, elicitation, roots) and unknown methods are denied, and the gateway does not advertise capabilities it does not inspect.
 - **Reason:** fail closed. Resource and prompt content can carry injection just like tool results, and the spec defines inspection only for tools.
@@ -136,6 +140,8 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Alternatives:** budget each layer at the spec's maximum (exceeds the SLO); state throughput for 64 KiB results (about 200 to 250 calls per second per vCPU, far below the target).
 
 ## 2026-12-16 | T-01 | Upstream errors are a separate outcome
+
+> Superseded in part on 2026-12-21 by [ADR-005](adr/ADR-005-mcp-protocol-eras.md), rule 4: error codes that MCP reserves (-32020 to -32099) are not relayed from a server.
 
 - **Decision:** a failed forward is blocked (`upstream.unavailable` or `upstream.error`), but the audit event and metrics record it as `outcome: upstream_error`, not as a policy deny. The agent receives the server's JSON-RPC error code with a gateway-written message. The Forwarder in `internal/proxy` has a circuit breaker per upstream (T-05, T-06).
 - **Reason:** counting outages as policy blocks would distort dashboards and trigger the "repeated denies" detection rule; the server's error text is untrusted input. The spec's denial-of-service controls include circuit breakers.
@@ -204,6 +210,8 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 
 ## 2026-12-19 | T-02 | MCP revisions supported: 2026-07-28 (modern), 2025-11-25 and 2025-06-18 (legacy), dual-era
 
+> Superseded in part on 2026-12-21 by [ADR-005](adr/ADR-005-mcp-protocol-eras.md), rule 5: rate limits are keyed by identity, not by the session key. The session key serves behavioural rules and audit events. Rule 2 says what happens to ambiguous traffic.
+
 - **Decision:** the gateway supports MCP 2026-07-28 (stateless: protocol version and client capabilities in every request's `_meta`) and the two `initialize`-handshake revisions 2025-11-25 and 2025-06-18. 2025-03-26 and 2024-11-05 are known but unsupported. The versions are one data table in `internal/mcp`. A request is classified as legacy (`initialize`), modern (`_meta` protocol version) or ambiguous; what to do with ambiguous traffic is left to the transports.
 - **Reason:** 2026-07-28 is the current revision (checked on 2026-12-16), clients and servers of the handshake era are still in use, and the spec's compatibility row asks for "2025-06-18 and later".
 - **Sources:** <https://modelcontextprotocol.io/specification/versioning>, <https://modelcontextprotocol.io/specification/2026-07-28/changelog>, <https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning>, <https://modelcontextprotocol.io/specification/2026-07-28/schema> (schema checked on 2026-12-19).
@@ -243,6 +251,8 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 
 ## 2026-12-21 | T-02 | A protocol version is accepted only in its own era
 
+> Superseded in part on 2026-12-21 by [ADR-005](adr/ADR-005-mcp-protocol-eras.md), rule 4: the unsupported-version error no longer lists every supported revision. It lists only versions that the MCP server named. The check itself is unchanged.
+
 - **Decision:** `mcp.AcceptsVersion(version, era)` is the only version check; there is no function that checks a version alone. It needs a supported revision whose era is the era of the message. `initialize` counts as legacy even when its params are malformed.
 - **Reason:** `_meta` can name 2025-06-18 and `initialize` can request 2026-07-28. Both are supported revisions, but accepting them there would run a message under the rules of the wrong era.
 - **Consequence:** the unsupported-version error lists every supported revision, but when it refuses one of them because of the era, it lists only the revisions of the message's era. Otherwise a client that picks a version from the list could retry the refused one without end.
@@ -263,21 +273,37 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** `progressToken` and `io.modelcontextprotocol/subscriptionId` in `_meta` must be a string or an integer of at most 20 digits without fraction or exponent.
 - **Reason:** the MCP JSON Schemas give both the types string and integer (the TypeScript type says `number`), and a subscription ID is the ID of a request. The transports will use both as keys, where objects, arrays and several spellings of one number would be a problem.
 - **Alternatives:** accept any number (`1`, `1.0` and `1e0` would be three keys for one token).
+
 ## 2026-12-21 | T-04 | Points where the pipeline is stricter than ADR-004
 
-- **Decision:** the pipeline follows ADR-004 as amended by ADR-005, with these additions. Each one only narrows what is allowed:
-  - **Fail-open eligibility.** An error counts as an unavailable dependency only when `ErrUnavailable` is reached through single wraps. An error that joins several errors (`errors.Join`, or more than one `%w`) never counts. `pipeline.Unavailable(err)` builds a correct one.
+- **Decision:** the pipeline follows ADR-004 as amended by ADR-005. These points are part of that amendment and are corrected in the text of ADR-004 and ADR-003. Each one only narrows what is allowed:
+  - **Fail-open eligibility.** An error counts as an unavailable dependency only when the returned error is itself marked: it is `ErrUnavailable` or was made by `pipeline.Unavailable(err)`. A wrapper around a marked error does not count, and neither does an error that combines several errors anywhere below the mark (`errors.Join`, or more than one `%w`).
   - **Separate reasons.** An unavailable dependency is reported as "<name> unavailable", any other stage error as "<name> failed". The rule ID is `gateway.stage_error` for both.
-  - **Approval needs an approver.** Stage 5 resolves `require_approval` only when it returns `allow` and sets `ApprovedBy` in the same step.
+  - **Approval needs an approver.** Stage 5 resolves `require_approval` only when it returns `allow` and sets `ApprovedBy` in the same step. The approver is then kept until the call is recorded.
   - **Authentication must exist.** `pipeline.New` rejects a pipeline without a stage-1 interceptor, and a call that passes stage 1 without an agent name is denied (`gateway.no_identity`).
-  - **Transport fields are restored** after every interceptor, so a stage can change the payload only through its decision. A redacted payload must be a JSON object, and it cannot change the tool name.
+  - **Transport fields are restored** after every interceptor, except the credentials, which stay cleared after stage 1. So a stage can change the payload only through its decision. A redacted payload must be a JSON object, and it cannot change the tool name.
   - **Empty results are errors.** A request whose Forwarder returns no valid result object is denied with `upstream.invalid_result`.
-  - **Logs carry no untrusted text.** For a panic the log has the type and the stack; for an error that is not marked as unavailable, its type; for an upstream error, its code and the length of its message.
-- **Reason:** `errors.Join(contentErr, ErrUnavailable)` would have let a content failure through under fail-open; any stage-5 interceptor that returned `allow` would have approved a call; and panic values, stage errors and server messages can contain arguments or credentials.
+  - **Logs carry no payload, panic or upstream text.** For a panic the log has the type and the stack; for an error that is not marked as unavailable, its type; for an upstream error, its code and the length of its message. The request ID, method and tool name come from the client and are logged, cut to 128 bytes each.
+  - **Deny first.** The outcome of a call is set to deny before anything runs, so a nil context, a panicking clock or a panicking log handler ends in a deny and not in a crash.
+- **Reason:** `errors.Join(contentErr, ErrUnavailable)` would have let a content failure through under fail-open, and so would a mark put around a joined error; any stage-5 interceptor that returned `allow` would have approved a call; and panic values, stage errors and server messages can contain arguments or credentials.
 - **Alternatives:** document these as rules for stage authors (easy to miss, and each miss is a bypass or a leak).
 
 ## 2026-12-21 | T-04 | JSON-RPC codes for blocked calls
 
-- **Decision:** a call blocked by the gateway gets the code `-31001`, a message that starts with `blocked:`, and `data` with the rule ID and the trace ID. A method the gateway does not relay gets -32601. An error from the MCP server keeps its code, with a message written by the gateway. MCP's own codes (-32020 to -32022) are used only with their defined meaning.
+- **Decision:** a call blocked by the gateway gets the code `-31001`, a message that starts with `blocked:`, and `data` with the rule ID and the trace ID. A method the gateway does not relay gets -32601. A session ID that is unknown or belongs to another identity gets `-31001` without `data`. An error from the MCP server keeps its code, with a message written by the gateway, unless the code is one that MCP reserves (-32020 to -32099): that becomes `-31001`. The gateway sends -32020 and -32022 itself, only with their defined meaning (ADR-005, rule 4).
 - **Reason:** MCP 2026-07-28 reserves -32020 to -32099, advises new implementations against -32000 to -32019, and asks for new codes outside -32768 to -32000 (<https://modelcontextprotocol.io/specification/2026-07-28/basic/index>, read on 2026-12-21).
 - **Alternatives:** -32000 (common in older servers, no defined meaning); a tool result with `isError: true` (looks like an answer of the tool, and FR-02 asks for a JSON-RPC error).
+
+## 2026-12-21 | T-04 | A version answer rests on what the MCP server said
+
+- **Decision:** the era of an MCP server is unknown until it answers. A probe that times out or fails leaves it unknown and is repeated with a back-off; it never marks the server as legacy. The unsupported-version error lists only versions that the server named and AgentGate supports. While the era is unknown, a modern request is refused with `-31001` and no version. Details in [ADR-005](adr/ADR-005-mcp-protocol-eras.md), rules 3 and 4.
+- **Reason:** a client changes its behaviour because of these answers. A wrong -32022 keeps a dual-era client from falling back, and a timeout read as "legacy" would shut out modern clients until the gateway restarts.
+- **Consequence:** `mcp.UnsupportedProtocolVersionError` takes the list of versions; its form for `initialize` is removed, because an `initialize` with an unsupported version is relayed with a supported one.
+- **Alternatives:** treat a timeout as legacy, as MCP clients do (they can start again, a gateway serves everyone until it restarts); offer every version AgentGate supports (can name one the server refuses).
+
+## 2026-12-21 | T-04 | Messages that skip the argument scan are built by the gateway
+
+- **Decision:** `initialize`, `server/discover`, `ping`, `notifications/initialized` and `notifications/cancelled` reach the MCP server with `params` that the gateway builds itself: a supported version, empty client capabilities, the gateway's own `clientInfo`, and its own ID of the request to cancel. Everything else the client sent there is dropped. The result of `ping` becomes `{}`. For `tools/call` and `tools/list` the whole `params` is scanned; only the client capabilities are replaced by `{}`.
+- **Reason:** these messages skip stage 4, so any text in them (`reason`, unknown members, `_meta`) would leave without inspection.
+- **Consequence:** MCP servers see `agentgate` as the client name in the handshake. Messages that the transport refuses before stage 1 are logged, not audited.
+- **Alternatives:** filter the members (known ones hold free text too); scan these messages as well (work for text the server does not need); refuse messages with unknown members (breaks clients that send extensions).

@@ -4,7 +4,9 @@
 - **Date:** 2026-12-16
 - **Spec:** "System architecture", "Policy model and configuration" (evaluation order), "Detection engine", "Observability, audit logging and SIEM integration", "Threat model" (denial of service); FR-02 to FR-07, FR-10, FR-15
 - **Supersedes:** -
-- **Amended by:** [ADR-005](ADR-005-mcp-protocol-eras.md#amendments-to-adr-004) (request payload, session key, method routing)
+- **Amended by:** [ADR-005](ADR-005-mcp-protocol-eras.md#amendments-to-adr-004) (request payload, session key, method routing, stricter rules)
+
+> **Amendment note, 2026-12-21 (T-04).** The text below was corrected in place where [ADR-005](ADR-005-mcp-protocol-eras.md#amendments-to-adr-004) or the entry "Points where the pipeline is stricter than ADR-004" in [DECISIONS.md](../DECISIONS.md) changed a rule or made an example wrong. Changed rules, steps and tests are marked "(amended)"; the types in the code blocks show the amended contract. ADR-005 lists what each rule said before.
 
 ## Context
 
@@ -85,11 +87,11 @@ type Decision struct {
 	Detections []Detection
 
 	// Content is the replacement payload for VerdictRedact: the full new
-	// tools/call arguments (request chain) or result (response chain).
+	// params object (request chain) or result (response chain).
 	// Required for VerdictRedact at every stage except stage 3, where a
 	// redact decision without Content is an obligation (Run step 4).
 	// Ignored for other verdicts.
-	Content json.RawMessage
+	Content json.RawMessage `json:"-"`
 }
 
 // Constructors keep call sites short and make the zero value hard to return by accident.
@@ -124,7 +126,7 @@ type Detection struct {
 // Span locates a match inside the payload. In a Detection stored on the
 // CallContext, Start and End are byte offsets in the original string.
 type Span struct {
-	Pointer string // RFC 6901 JSON Pointer to the string value, e.g. "/content/0/text"
+	Pointer string // RFC 6901 JSON Pointer from the payload root, e.g. "/arguments/path" or "/content/0/text"
 	Start   int    // byte offset in the original (not normalised) string
 	End     int    // exclusive; End-Start is the match length
 }
@@ -178,6 +180,7 @@ type StageTiming struct {
 	Name     string
 	Stage    Stage
 	Duration time.Duration
+	FailOpen bool // this interceptor's error was let through by fail-open
 }
 
 // CallContext carries one JSON-RPC request through the pipeline.
@@ -187,15 +190,19 @@ type StageTiming struct {
 // a Redact decision.
 type CallContext struct {
 	// Set by the transport before Run.
-	TraceID     string          // W3C trace ID, 32 lowercase hex characters
-	RequestID   string          // JSON-RPC id, rendered as a string for audit
-	Received    time.Time       // when the transport read the request
-	Method      string          // "tools/call", "tools/list", "initialize", ...
-	Session     string          // MCP session ID (Streamable HTTP) or per-process ID (stdio)
-	Server      string          // upstream name from gateway.yaml
-	Tool        string          // params.name for tools/call; empty otherwise
-	Arguments   json.RawMessage `json:"-"` // params.arguments for tools/call
-	Credentials Credentials     `json:"-"`
+	TraceID         string          // W3C trace ID, 32 lowercase hex characters
+	RequestID       string          // JSON-RPC id, rendered as a string for audit; empty for a notification
+	Received        time.Time       // when the transport read the request
+	Method          string          // "tools/call", "tools/list", "initialize", ...
+	Notification    bool            // the message has no id and gets no response
+	ProtocolVersion string          // accepted MCP revision of the message
+	Connection      string          `json:"-"` // connection ID made by the gateway; empty for modern HTTP
+	BoundSession    string          `json:"-"` // Session of the call that opened this connection, if any
+	Server          string          // upstream name from gateway.yaml
+	Tool            string          // params.name for tools/call; empty otherwise
+	Params          json.RawMessage `json:"-"` // the whole params object; nil when absent
+	Arguments       json.RawMessage `json:"-"` // params.arguments for tools/call: a view of Params
+	Credentials     Credentials     `json:"-"`
 
 	// Set by stages.
 	Identity     Identity           // stage 1
@@ -206,15 +213,14 @@ type CallContext struct {
 	ApprovedBy   string             // stage 5
 
 	// Set by the pipeline.
+	Session        string          // hash of identity and Connection, computed after stage 1 (ADR-005)
 	Result         json.RawMessage `json:"-"` // upstream result (raw "result" member), after forwarding
 	Direction      Direction
 	Detections     []Detection // all detections, in stage order
 	Timings        []StageTiming
 	Upstream       time.Duration // time spent waiting for the MCP server
 	verdict        Verdict       // running merged verdict
-	resolved       Verdict       // most severe verdict other than require_approval (Run step 8)
 	redactFindings bool          // set by a stage-3 RedactFindings decision (Run step 4)
-	failOpen       bool          // ADR-003: an error was let through by fail-open
 }
 
 // RateInfo is the caller's recent activity, filled by the rate limiter for policy input.
@@ -225,7 +231,7 @@ type RateInfo struct {
 }
 
 // Payload returns the content the current direction inspects:
-// Arguments in the request chain, Result in the response chain.
+// Params in the request chain, Result in the response chain.
 func (cc *CallContext) Payload() json.RawMessage
 
 // Verdict returns the merged verdict so far; stage 5 uses it to see a pending approval.
@@ -240,8 +246,9 @@ func (cc *CallContext) AddRisk(label string, score float64)
 
 // LogValue implements slog.LogValuer. It returns a curated group:
 // trace_id, request_id, method, session, server, tool, identity.user,
-// identity.agent and verdict. It never includes Credentials, Arguments,
-// Result or detection spans.
+// identity.agent and verdict. Values the client chooses are cut to a fixed
+// length. It never includes Credentials, Connection, Params, Arguments, Result
+// or detection spans.
 func (cc *CallContext) LogValue() slog.Value
 
 // Format implements fmt.Formatter with the same curated fields for every
@@ -251,18 +258,18 @@ func (cc *CallContext) Format(f fmt.State, verb rune)
 
 **Why both `LogValue` and `Format`.** `slog` calls `LogValue` only when the value itself is the attribute. A `CallContext` logged as `slog.Any("call", cc)` would otherwise go through `json.Marshal` (JSON handler) or `%+v` (text handler) and print every exported field. `CallContext.LogValue` and `CallContext.Format` close those paths; the `json:"-"` tags and `Credentials.MarshalJSON` close direct JSON encoding; `Credentials`' own methods cover the field when it is logged or formatted alone. The audit event is built field by field by `internal/audit` and never by encoding a `CallContext`. Code must handle a `CallContext` through a pointer; formatting a dereferenced copy is a review finding.
 
-**Field ownership.** A stage writes only its own fields. The pipeline enforces what it can (credentials are cleared after stage 1; payload changes only through `Decision.Content`; the verdict and the redact obligation are unexported); code review enforces the rest.
+**Field ownership (amended).** A stage writes only its own fields. The pipeline enforces what it can: credentials are cleared after stage 1 and stay cleared, no copy is kept; the fields of the transport and of the pipeline are restored after every interceptor, `Ready` and `Forward`, and `Identity` after stage 1; `ApprovedBy` is kept only from a stage-5 approval; payload changes only through `Decision.Content`; the verdict and the redact obligation are unexported. Code review enforces the rest.
 
 | Field | Written by |
 | --- | --- |
-| `TraceID`, `RequestID`, `Received`, `Method`, `Session`, `Server`, `Tool`, `Arguments`, `Credentials` | Transport (`internal/proxy`) |
+| `TraceID`, `RequestID`, `Received`, `Method`, `Notification`, `ProtocolVersion`, `Connection`, `BoundSession`, `Server`, `Tool`, `Params`, `Arguments`, `Credentials` | Transport (`internal/proxy`) |
 | `Identity` | Stage 1 (`internal/identity`) |
 | `ToolHash` | Stage 2 (`internal/pinning`) |
 | `Rate` | Stage 3 (`internal/ratelimit`) |
 | `SessionFlags` | Stage 3 (`internal/detect`, interceptor `detect.session`) |
 | `Risk` (via `AddRisk`) | Stages 4 and 6 (`internal/detect`), stage 2 for definition scans |
 | `ApprovedBy` | Stage 5 (`internal/approval`) |
-| `Arguments` / `Result` after redaction, `Result`, `Direction`, `Detections`, `Timings`, `Upstream`, verdict, redact obligation, `Credentials` (cleared) | Pipeline |
+| `Session`, `Params` / `Arguments` / `Result` after redaction, `Result`, `Direction`, `Detections`, `Timings`, `Upstream`, verdict, redact obligation, `Credentials` (cleared) | Pipeline |
 
 ### Interceptor, Recorder and Forwarder
 
@@ -283,11 +290,21 @@ const (
 // Direction reports which chain the stage belongs to.
 func (s Stage) Direction() Direction
 
-// ErrUnavailable marks an error as "a dependency this stage needs is
-// unavailable". Interceptors wrap it, for example
-// fmt.Errorf("pii sidecar: %w: %w", pipeline.ErrUnavailable, err).
-// Only errors that wrap it can be let through by fail-open (Run step 7).
+// ErrUnavailable means "a dependency this stage needs is unavailable".
+// Interceptors return it through Unavailable, with the context inside:
+//
+//	return pipeline.Decision{}, pipeline.Unavailable(fmt.Errorf("pii sidecar: %w", err))
+//
+// Only an error that is itself marked can be let through by fail-open (Run
+// step 7): ErrUnavailable or a value made by Unavailable. A wrapper around one
+// does not count. An error that combines several errors anywhere (errors.Join,
+// or fmt.Errorf with more than one %w) never counts, because one of them could
+// be about the call's content.
 var ErrUnavailable = errors.New("dependency unavailable")
+
+// Unavailable marks err as an unavailable dependency; nil gives ErrUnavailable.
+// The text of err is logged, so it must not hold credentials.
+func Unavailable(err error) error
 
 // Interceptor is one check in stages 1 to 6.
 // Implementations must be safe for concurrent use by many calls and must
@@ -296,7 +313,7 @@ var ErrUnavailable = errors.New("dependency unavailable")
 // Error contract (Run step 5). Handle returns a non-nil error only when a
 // dependency it needs is unavailable: a sidecar, Redis or the approval
 // channel is unreachable or timed out, or the policy bundle, rule pack or
-// pin file is not loaded. Such errors wrap ErrUnavailable. Anything caused
+// pin file is not loaded. Such errors are made with Unavailable. Anything caused
 // by the call's own content or by policy logic is a Decision, never an
 // error: a Rego evaluation or conflict error, an undefined or unknown
 // policy decision, a payload the normaliser or a detector cannot process,
@@ -332,8 +349,9 @@ type PrimaryRecorder interface {
 // Forwarder sends the (possibly redacted) request to the upstream MCP
 // server and returns the raw JSON-RPC result. Implemented by internal/proxy.
 // Any failure is returned as an *UpstreamError: a JSON-RPC error response
-// from the server, a transport failure, a timeout or an open circuit
-// breaker. Other error types are treated as a transport failure.
+// from the server, a transport failure, a timeout, an open circuit breaker,
+// an invalid result, or a server of another MCP era. Other error types are
+// treated as a transport failure.
 type Forwarder interface {
 	Forward(ctx context.Context, cc *CallContext) (json.RawMessage, error)
 }
@@ -353,13 +371,33 @@ type UpstreamError struct {
 	// circuit breaker was open.
 	Code int
 
-	// Message is the server's error text. It is untrusted: it is logged but
-	// never relayed to the agent as is (Run step 9).
+	// Message is the server's error text. It is untrusted: neither logged
+	// (only its length is) nor relayed to the agent (Run step 9).
 	Message string
 
-	// Err is the transport error, if any. Logged with the trace ID only.
+	// Err is the transport error, if any, or one of the errors below, from
+	// which the pipeline picks the rule ID.
 	Err error
+
+	// Reply, when set, is the answer to the agent. The gateway wrote all of
+	// it: fixed texts and checked values, never the server's text (ADR-005,
+	// rule 4).
+	Reply *Reply
 }
+
+// Reply is a JSON-RPC error written by the gateway.
+type Reply struct {
+	Code    int
+	Message string
+	Data    json.RawMessage
+}
+
+// Errors for UpstreamError.Err, with the rule ID they give.
+var (
+	ErrInvalidResult = errors.New("invalid upstream result")           // upstream.invalid_result
+	ErrEraMismatch   = errors.New("upstream uses another MCP era")     // upstream.era_mismatch
+	ErrEraUnknown    = errors.New("upstream MCP era is not known yet") // upstream.era_unknown
+)
 
 func (e *UpstreamError) Error() string
 func (e *UpstreamError) Unwrap() error
@@ -383,8 +421,8 @@ type FailOpen struct {
 	Until   time.Time
 }
 
-// Options configures a Pipeline. The zero value is a valid, fail-closed,
-// enforcing pipeline.
+// Options configures a Pipeline. The zero value is valid: fail-closed and
+// enforcing.
 type Options struct {
 	Mode          Mode
 	FailOpen      FailOpen
@@ -405,9 +443,9 @@ type Outcome struct {
 	Evaluated Decision
 
 	Shadow      bool            // true when Evaluated was not enforced (audit: would_deny etc.)
-	FailOpen    bool            // true when fail-open changed the outcome
-	Result      json.RawMessage // final, possibly redacted, result for the agent
-	UpstreamErr *UpstreamError  // set when the Forwarder failed; Decision is then deny (Run step 9)
+	FailOpen    bool            // true when fail-open let an error through; always false in shadow mode
+	Result      json.RawMessage `json:"-"` // final, possibly redacted, result for the agent; nil when blocked
+	UpstreamErr *UpstreamError  `json:"-"` // set when the Forwarder failed; Decision is then deny (Run step 9)
 }
 
 // Allowed reports whether the transport may return Result to the agent:
@@ -424,12 +462,16 @@ type Pipeline struct {
 }
 
 // New sorts interceptors by stage (registration order within a stage),
-// puts primary recorders first, and rejects invalid wiring: duplicate names,
-// a stage outside 1-6, a nil entry, or no PrimaryRecorder.
+// puts primary recorders first, and rejects invalid wiring: duplicate or
+// malformed names, a stage outside 1-6, a nil entry, no stage-1 interceptor, or
+// no PrimaryRecorder.
 func New(opts Options, interceptors []Interceptor, recorders []Recorder) (*Pipeline, error)
 
 // Run processes one call end to end: request chain, forward, response chain,
-// recorders. It never panics and never returns without running the recorders.
+// recorders. It never panics, also with a nil context, a panicking clock or a
+// panicking log handler: the outcome is a deny before anything runs. It runs
+// the recorders exactly once. Only a Pipeline that New did not build has none;
+// it denies every call.
 func (p *Pipeline) Run(ctx context.Context, cc *CallContext, fwd Forwarder) *Outcome
 ```
 
@@ -438,10 +480,10 @@ func (p *Pipeline) Run(ctx context.Context, cc *CallContext, fwd Forwarder) *Out
 1. **Ordering.** Request interceptors run in stage order 1, 2, 3, 4, 5; response interceptors in stage 6; recorders last. Within a stage, registration order decides (in stage 3: `ratelimit`, then `detect.session`, then `policy`). `New` does the sorting, so wiring code cannot reorder the spec's sequence. Which stages run at all depends on the method (step 15).
 2. **Merging.** The call's verdict is the most severe verdict so far: `deny` > `require_approval` > `redact` > `allow`. A stage cannot lower a verdict set by an earlier stage, except stage 5, whose job is to resolve `require_approval` (step 8). Each stage's detections are appended to `cc.Detections` in order.
 3. **Short-circuit on deny.** In enforce mode, the first `deny` (or `VerdictUnspecified`) stops the chain: later interceptors and the Forwarder do not run. Recorders still run.
-4. **Redact.** When a stage returns `VerdictRedact` with `Content`, the pipeline replaces the current payload (`Arguments` in the request chain, `Result` in the response chain) with `Decision.Content` before the next stage runs, so later stages see the redacted content and the upstream or agent never sees the original. Stages that redact replace matches with `[REDACTED:<rule-id>]` (T-11).
+4. **Redact.** When a stage returns `VerdictRedact` with `Content`, the pipeline replaces the current payload (the whole `Params` in the request chain, `Result` in the response chain; amended) with `Decision.Content` before the next stage runs, so later stages see the redacted content and the upstream or agent never sees the original. Stages that redact replace matches with `[REDACTED:<rule-id>]` (T-11).
    - **Policy redact is an obligation.** A policy decision has no replacement payload, so at stage 3 `VerdictRedact` without `Content` (built with `RedactFindings`) is valid: the pipeline merges `redact`, leaves the payload unchanged and sets the redact obligation (`cc.RedactFindings()`). The scanners at stages 4 and 6 then treat every finding at or above its threshold as at least `redact`, whatever its configured action; a finding configured as `deny` still denies. This is how the spec's "`redact` (allow with masked content)" policy outcome is enforced. If nothing is found, the call proceeds unchanged and the audit event still records `redact` with the policy's rule ID.
-   - At any other stage, `VerdictRedact` without `Content`, and at every stage `Content` that is not valid JSON, is a stage bug and becomes `deny` (`gateway.invalid_redact`).
-5. **Errors.** An error from `Handle` means "a dependency is unavailable", never "this call is bad" (the error contract in the `Interceptor` doc comment). A non-nil error becomes `Deny("gateway.stage_error", "<name> unavailable")`. The error itself is logged with the trace ID and stage name and never returned to the agent.
+   - At any other stage, `VerdictRedact` without `Content`, and at every stage `Content` that is not a valid JSON object or that changes the tool name (amended), is a stage bug and becomes `deny` (`gateway.invalid_redact`).
+5. **Errors (amended).** An error from `Handle` means "a dependency is unavailable", never "this call is bad" (the error contract in the `Interceptor` doc comment). A non-nil error becomes `deny` with the rule ID `gateway.stage_error`. The reason is "<name> unavailable" for a marked error and "<name> failed" for any other, so a bug does not look like an outage. The text of a marked error is logged with the trace ID and stage name; of any other error only the type, because its text can hold call content. Neither is returned to the agent.
    - **Content and policy-logic failures are decisions.** An interceptor that cannot process the call's content, or whose policy logic fails, returns `Deny` with a rule ID and no error, so fail-open (step 7) can never be triggered by crafted input:
 
      | Failure | Rule ID |
@@ -453,10 +495,10 @@ func (p *Pipeline) Run(ctx context.Context, cc *CallContext, fwd Forwarder) *Out
      | A value larger than a detector's input limit (checked before a sidecar is called) | `detect.too_large` |
      | A tool definition that cannot be parsed or hashed | `pinning.unprocessable` |
 
-   - **The default is closed.** An error that does not wrap `ErrUnavailable` is treated as a content failure: it denies with `gateway.stage_error` and fail-open never applies to it. An interceptor that forgets to classify a failure therefore fails closed, not open.
-6. **Panics.** Each `Handle`, `Record`, `Ready` and `Forward` call runs inside `recover`. A panic becomes `Deny("gateway.internal_error", "internal error in <name>")`; the panic value and stack are logged at `ERROR`. The process never crashes because of one call.
-7. **Fail-open.** This is the only place that defines what fail-open covers; ADR-003 and DECISIONS.md refer to it. When `Options.FailOpen` is enabled and `Until` has not passed, an **error returned by `Handle` that wraps `ErrUnavailable`** (step 5) at **stage 2, 3, 4 or 6**, while the call's `ctx` is not cancelled, produces `allow` instead of `deny`: the error's `allow` is merged like any other decision (so an earlier `redact` or `require_approval` stays), `Outcome.FailOpen` is set, `agentgate_fail_open_total{stage}` is incremented and a `WARN` is logged. Fail-open **never** applies to:
-   - content and policy-logic failures (step 5): a Rego evaluation or conflict error, an undefined or unknown decision, a payload the normaliser or a detector cannot process, a schema mismatch or an oversized value. Interceptors return these as `Deny` with a rule ID, and an error that does not wrap `ErrUnavailable` is treated the same way, so a crafted call cannot switch off the check that inspects it;
+   - **The default is closed.** An error that is not itself marked, or that combines several errors, is treated as a content failure: it denies with `gateway.stage_error` and fail-open never applies to it. An interceptor that forgets to classify a failure therefore fails closed, not open.
+6. **Panics (amended).** Each `Handle`, `Record`, `Ready` and `Forward` call runs inside `recover`. A panic becomes `Deny("gateway.internal_error", "internal error in <name>")`; the type of the panic value and the stack are logged at `ERROR`, not the value, which can hold call content. The outcome is set to a deny before anything runs, and the deferred functions only recover and store. A panic in the clock, in the log handler or in the pipeline itself therefore ends in a deny too. The process never crashes because of one call.
+7. **Fail-open.** This is the only place that defines what fail-open covers; ADR-003 and DECISIONS.md refer to it. When `Options.FailOpen` is enabled and `Until` has not passed, an **error returned by `Handle` that is marked with `Unavailable`** (step 5, amended) at **stage 2, 3, 4 or 6**, while the call's `ctx` is not cancelled, produces `allow` instead of `deny`: the error's `allow` is merged like any other decision (so an earlier `redact` or `require_approval` stays), `Outcome.FailOpen` is set, `agentgate_fail_open_total{stage}` is incremented and a `WARN` is logged. Fail-open **never** applies to:
+   - content and policy-logic failures (step 5): a Rego evaluation or conflict error, an undefined or unknown decision, a payload the normaliser or a detector cannot process, a schema mismatch or an oversized value. Interceptors return these as `Deny` with a rule ID, and an error that is not marked, or that combines several errors, is treated the same way, so a crafted call cannot switch off the check that inspects it;
    - stage 1 (authentication);
    - stage 5 (approval): an approval-channel error, timeout or cancellation denies, because stage 5 is the only stage that may lower `require_approval` and an error there must not resolve a pending approval;
    - recorders, the pre-forward audit check (step 9) or any other primary audit sink failure;
@@ -468,12 +510,12 @@ func (p *Pipeline) Run(ctx context.Context, cc *CallContext, fwd Forwarder) *Out
    - upstream errors (step 9).
 
    A dependency timeout counts as unavailability. Interceptors check a detector's input limit before calling a sidecar (`detect.too_large`), so a timeout signals a slow dependency rather than an oversized call. A crafted value within the limits that is slow to process can still time out a sidecar while fail-open is on; this residual risk is why fail-open is time-boxed and every call it lets through is marked `fail_open` in the audit event.
-8. **Approval hand-off (stage 5, FR-10).** A stage that wants a human decision returns `RequireApproval`. The approval interceptor (`internal/approval`, T-19) is registered at `StageForward`; when `cc.Verdict()` is `require_approval` it creates the request, waits until approved, denied or `approvals.timeout_seconds` (or `ctx` is cancelled) and returns `Allow()` (setting `cc.ApprovedBy`) or `Deny("approval.denied" | "approval.timeout", ...)`. When stage 5 approves, the pipeline resolves `require_approval` to the most severe other verdict seen so far (`redact` or `allow`, kept in `cc.resolved`), so an earlier redaction stays visible in the audit event and metrics. Only stage 5 may lower `require_approval`. If the request chain ends with the verdict still `require_approval` (no approval interceptor configured, as in the MVP), the call is denied with rule `approval.unavailable`. In the response chain, `require_approval` is treated as `deny`: a result cannot be held for approval in v1.
+8. **Approval hand-off (stage 5, FR-10; amended).** A stage that wants a human decision returns `RequireApproval`. The approval interceptor (`internal/approval`, T-19) is registered at `StageForward`; when `cc.Verdict()` is `require_approval` it creates the request, waits until approved, denied or `approvals.timeout_seconds` (or `ctx` is cancelled) and returns `Allow()` (setting `cc.ApprovedBy`) or `Deny("approval.denied" | "approval.timeout", ...)`. Only an `allow` that sets `ApprovedBy` in the same `Handle` approves; an `allow` without an approver, for example from another stage-5 interceptor, resolves nothing. The pipeline keeps the approver until the recorders have run. When stage 5 approves, the pipeline resolves `require_approval` to the most severe other decision seen so far (`redact` or `allow`), so an earlier redaction stays visible in the audit event and metrics. Only stage 5 may lower `require_approval`. If the request chain ends with the verdict still `require_approval` (no approval interceptor configured, as in the MVP), the call is denied with rule `approval.unavailable`. In the response chain, `require_approval` is treated as `deny`: a result cannot be held for approval in v1.
    - **Timeouts.** The approval wait runs under the call's `ctx`. The transport's request timeout for `tools/call` must therefore be longer than `approvals.timeout_seconds`; T-03 rejects a configuration where it is not. Agent clients may still abort a call earlier with their own tool timeout; T-19 documents the limits of the supported clients.
-9. **Forwarding.** If the request chain ends in `allow` or `redact`:
+9. **Forwarding (amended).** If the request chain ends in `allow` or `redact`:
    - **Audit first.** The pipeline calls `Ready` on every `PrimaryRecorder`. If one returns an error (or panics), the call is denied with `Deny("audit.unavailable", "audit log unavailable")` and the Forwarder is not called. This holds in every mode, including shadow and fail-open. `Ready` narrows the window in which a side effect can happen without an audit record; it does not close it (see step 14).
    - The pipeline then calls `fwd.Forward` with `ctx`, measures `cc.Upstream`, stores `cc.Result` and runs the response chain on it.
-   - A Forwarder error skips the response chain. The decision is `Deny("upstream.unavailable", ...)` when `UpstreamError.Code` is 0 and `Deny("upstream.error", ...)` when the server returned a JSON-RPC error; `Outcome.UpstreamErr` is set in both cases. The audit event and metrics record these calls with `outcome: upstream_error`, separate from policy denials, so dashboards and the "repeated denies" detection rule count only policy decisions (T-07, T-22). The transport relays a server's JSON-RPC error code to the agent with a gateway-written message (for example `"upstream error -32602"`); the server's own message is untrusted and goes only to the log. T-06 may relay the message after scanning it with the stage-6 detectors.
+   - A Forwarder error skips the response chain. The decision is `Deny("upstream.unavailable", ...)` when `UpstreamError.Code` is 0 and `Deny("upstream.error", ...)` when the server returned a JSON-RPC error; an answer without a valid result object is `upstream.invalid_result`, and a server of another MCP era `upstream.era_mismatch` or `upstream.era_unknown`; `Outcome.UpstreamErr` is set in every case. The audit event and metrics record these calls with `outcome: upstream_error`, separate from policy denials, so dashboards and the "repeated denies" detection rule count only policy decisions (T-07, T-22). The transport relays a server's JSON-RPC error code to the agent with a gateway-written message (for example `"upstream error -32602"`), except for codes reserved by MCP and for version errors ([ADR-005](ADR-005-mcp-protocol-eras.md), rule 4). The server's own message is untrusted: the log has its code and length, not its text. T-06 may relay the message after scanning it with the stage-6 detectors.
    - The pipeline never retries, because a tool call may have side effects. Circuit breaking per upstream (the spec's denial-of-service control) lives in the Forwarder (`internal/proxy`, T-05 and T-06): an open breaker returns an `UpstreamError` with code 0 without contacting the server.
 10. **Shadow mode (FR-15, T-17).** In `ModeShadow`, stages 2 to 6 never short-circuit and never change the payload: every interceptor runs, the worst verdict is kept in `Outcome.Evaluated`, `Outcome.Decision` is `allow` and `Outcome.Shadow` is set. Redact decisions and the redact obligation are recorded but not applied, approvals are not requested (the approval interceptor does nothing in shadow mode), and stage errors and panics are recorded as `would_deny`. Shadow mode blocks nothing in stages 2 to 6 by definition, so recording a panic as `would_deny` there adds no bypass that shadow mode does not already allow. The audit event reports `decision: allow` and `would_decision: deny | require_approval | redact`. Shadow mode never covers the gateway's own boundaries: **stage 1, transport validation, method routing (step 15), the pre-forward audit check (step 9), upstream errors (step 9), a cancelled context (step 12) and recorder errors (step 14) are enforced in every mode.** Without an identity or an audit record there is nothing meaningful to evaluate, and shadow mode must not open the auth boundary. An upstream error or a cancellation leaves no result to return, so `Outcome.Decision` is the deny from step 9 or step 12, `Allowed()` is false and the agent receives a JSON-RPC error, never `result: null`.
 11. **Timings.** The pipeline measures every interceptor and recorder with `Options.Now` and appends a `StageTiming`. Gateway latency for the audit event is total time minus `cc.Upstream` and minus time spent waiting for approval.
@@ -484,9 +526,12 @@ func (p *Pipeline) Run(ctx context.Context, cc *CallContext, fwd Forwarder) *Out
     - **Order.** Primary recorders (the audit log) run first, then the others (telemetry, export queues), each group in registration order. Each recorder receives the `Outcome` by value.
     - **Errors.** A recorder error, panic or timeout denies the call **in every mode, including shadow and fail-open**. If a primary recorder fails, the outcome becomes `Deny("audit.unavailable", ...)` before the remaining recorders run, so telemetry records the final decision. Non-primary recorders must never return an error (they buffer); if one does, the call is still denied and an `ERROR` log with the trace ID records the override, because the audit event was already written with the earlier decision.
     - **Limits.** A recorder failure after forwarding withholds the result from the agent, but the side effect at the MCP server has already happened. The pre-forward `Ready` check (step 9) makes that case rare; when it happens, the `ERROR` log line with the trace ID, user, server and tool is the remaining record, and `agentgate_audit_write_errors_total` lets an alert fire.
-15. **Method routing.** The pipeline, not each interceptor, decides which stages run for a method, so a detector that forgets to check `cc.Method` cannot open a path:
-    - `tools/call` and `tools/list`: all stages. Interceptors that have nothing to check for a method (for example the argument scanner on `tools/list`) return `Allow()`.
-    - `initialize`, `ping`, `notifications/initialized`, `notifications/cancelled`: stage 1, then forwarding (with the pre-forward audit check) and the recorders. Stages 2 to 6 do not run.
+15. **Method routing (amended).** The pipeline, not each interceptor, decides which stages run for a method, so a detector that forgets to check `cc.Method` cannot open a path. The route also depends on whether the message is a request or a notification; the full table is in [ADR-005](ADR-005-mcp-protocol-eras.md), rule 8:
+    - `tools/call` and `tools/list` as requests: all stages. Interceptors that have nothing to check for a method (for example the argument scanner on `tools/list`) return `Allow()`.
+    - `tools/call` and `tools/list` as notifications: denied after stage 1 (`gateway.notification_not_allowed`), recorded, never forwarded.
+    - `initialize` and `server/discover`: stage 1, forwarding (with the pre-forward audit check), stage 6 and the recorders. Their results can carry `instructions` for the model.
+    - `ping`, `notifications/initialized`, `notifications/cancelled`: stage 1, then forwarding (with the pre-forward audit check) and the recorders. Stages 2 to 6 do not run.
+    - The messages that skip stage 4 carry only `params` that the gateway built itself.
     - Any other method, including `resources/*`, `prompts/*`, `completion/*` and unknown methods: denied after stage 1 and before stage 2 with `Deny("gateway.method_not_allowed", ...)`. A denied notification is dropped (notifications have no response) and recorded. The list is fixed in v1; a later ADR adds methods when their content is inspected.
 
 ### How the spec's stages map to interceptors
@@ -537,7 +582,7 @@ package detect
 // and safe for concurrent use; sidecar clients honour ctx deadlines.
 // Returned spans are relative to in.Normalised; the scanner maps them to
 // the original string with in.Span before recording the detection.
-// Detect returns an error that wraps pipeline.ErrUnavailable when a
+// Detect returns an error made with pipeline.Unavailable when a
 // dependency (sidecar, rule pack) is unavailable; any other error means
 // the input cannot be processed, and the scanner denies the call with
 // "detect.unprocessable".
@@ -549,16 +594,16 @@ type Detector interface {
 
 The scanner interceptor walks every string value in the payload, normalises it once, runs the enabled detectors, maps each span to the original string, records each score with `cc.AddRisk`, and maps findings to a verdict using the configured action and threshold (`detectors.injection: { threshold: 0.8, action: deny }`), raised to at least `redact` when `cc.RedactFindings()` is set. If any finding is to be redacted, the interceptor builds the redacted payload and returns `Redact(...)`. Errors follow the contract of `Run` step 5:
 
-- `text.New` fails, or a detector returns an error that does not wrap `pipeline.ErrUnavailable`: the content cannot be processed, and the interceptor returns `Deny("detect.unprocessable", ...)` for required and optional detectors alike.
+- `text.New` fails, or a detector returns an error that is not marked with `pipeline.Unavailable`: the content cannot be processed, and the interceptor returns `Deny("detect.unprocessable", ...)` for required and optional detectors alike.
 - A value exceeds a detector's input limit: `Deny("detect.too_large", ...)`, checked before any sidecar call.
-- A required detector is unavailable (`ErrUnavailable`): the interceptor returns the error (deny, or `allow` under fail-open).
+- A required detector is unavailable: the interceptor returns the marked error (deny, or `allow` under fail-open). It returns that error itself, or a new `Unavailable(...)` around its text; it does not join the errors of several detectors, and it returns the `deny` when any detector reported a content failure.
 - An optional detector is unavailable: a `Detection` with `Err` set, and the stage continues (ADR-003).
 
 ### Minimal usage sketch
 
 ```go
 p, err := pipeline.New(
-	pipeline.Options{Mode: cfg.Mode, Logger: logger},
+	opts, // pipeline.Options built from the configuration (mode, fail_open)
 	[]pipeline.Interceptor{
 		identity.NewStatic(cfg.Agents),          // stage 1
 		ratelimit.New(store, cfg.Limits),        // stage 3, registered first
@@ -572,18 +617,14 @@ if err != nil {
 	return fmt.Errorf("build pipeline: %w", err)
 }
 
-// In the transport, per JSON-RPC request:
-cc := &pipeline.CallContext{
-	TraceID: traceID, RequestID: id, Received: now,
-	Method: "tools/call", Session: sessionID, Server: "github",
-	Tool: params.Name, Arguments: params.Arguments,
-	Credentials: pipeline.Credentials{APIKey: key},
+// In the transport, per JSON-RPC request. NewCall checks version and era and
+// builds the CallContext from the body.
+cc, refusal := proxy.NewCall(msg, conn, pipeline.Credentials{APIKey: key}, traceID, now)
+if refusal != nil {
+	return jsonrpc.NewErrorResponse(req.ID, refusal)
 }
 out := p.Run(ctx, cc, upstream) // upstream implements pipeline.Forwarder
-if !out.Allowed() {
-	return blockedResponse(id, out) // JSON-RPC error: "blocked: <reason>" or the upstream error code
-}
-return jsonrpc.Result(id, out.Result)
+return proxy.Response(req.ID, traceID, out) // the result, or a JSON-RPC error: "blocked: <reason>"
 ```
 
 ### Tests T-04 must include
@@ -594,22 +635,22 @@ From the task plan's acceptance criteria, plus the rules above:
 | --- | --- | --- |
 | 1 | A stage-3 interceptor returns `deny` | Stages 4 to 6 and the Forwarder do not run; recorders run once; `Outcome.Decision` is deny with the stage's rule ID. |
 | 2 | An interceptor panics | `deny` with `gateway.internal_error`; the test process does not crash; recorders run. |
-| 3 | An interceptor returns an error | `deny` with `gateway.stage_error`; the error text is not in `Decision.Reason`. |
+| 3 | An interceptor returns an error (amended) | `deny` with `gateway.stage_error`; the reason is "<name> unavailable" for a marked error and "<name> failed" for any other; the error text is not in `Decision.Reason`. |
 | 4 | A recorder panics or returns an error | The call is denied. |
-| 5 | A request-chain stage returns `redact` | The next stage and the Forwarder see the new arguments. |
+| 5 | A request-chain stage returns `redact` | The next stage and the Forwarder see the new `Params` and `Arguments` (amended). |
 | 6 | A response-chain stage returns `redact` | `Outcome.Result` is the redacted result. |
-| 7 | `redact` without `Content` at stage 1, 2, 4, 5 or 6, or with invalid JSON at any stage | `deny` with `gateway.invalid_redact`. |
+| 7 | `redact` without `Content` at stage 1, 2, 4, 5 or 6, or with invalid JSON, no object or another tool name at any stage (amended) | `deny` with `gateway.invalid_redact`. |
 | 8 | Interceptors registered in shuffled order | Run order is 1, 2, 3, 4, 5, then 6, then recorders; registration order within a stage is kept. |
 | 9 | A stage returns the zero `Decision{}` | `deny`. |
 | 10 | `require_approval` with no stage-5 interceptor | `deny` with `approval.unavailable`. |
-| 11 | `require_approval` resolved by a fake stage-5 interceptor | Allowed and forwarded; a non-stage-5 interceptor cannot lower the verdict; with an earlier `redact`, the final verdict is `redact`. |
+| 11 | `require_approval` resolved by a fake stage-5 interceptor that sets `ApprovedBy` (amended) | Allowed and forwarded; without `ApprovedBy` denied with `approval.unavailable`; a non-stage-5 interceptor cannot lower the verdict; with an earlier `redact`, the final verdict is `redact`. |
 | 12 | Forwarder returns an `UpstreamError` with code 0, then one with code -32602 | Response chain skipped; `deny` with `upstream.unavailable`, then `upstream.error`; `UpstreamErr` set with the code; no retry; the server's message is not in `Decision.Reason`. |
 | 13 | Shadow mode with a denying stage | All stages run, the call is forwarded, `Decision` is allow, `Evaluated` is deny, `Shadow` is true. |
 | 14 | Shadow mode with a failing stage 1 | `deny` (authentication is always enforced). |
-| 15 | Fail-open enabled | A stage-4 error that wraps `ErrUnavailable` gives `allow` with `FailOpen` set; an explicit `deny` from another stage still denies; expired fail-open denies; a stage-4 **panic** denies; a stage-1 error denies; `require_approval` from stage 3 with a stage-5 interceptor that returns an error denies; `require_approval` with no stage-5 interceptor denies (`approval.unavailable`); a primary recorder error denies; `Ready` failing denies. |
+| 15 | Fail-open enabled (amended) | A stage-4 error made with `Unavailable` gives `allow` with `FailOpen` set; the same error wrapped again or joined with another one denies; an explicit `deny` from another stage still denies; expired fail-open denies; a stage-4 **panic** denies; a stage-1 error denies; `require_approval` from stage 3 with a stage-5 interceptor that returns an error denies; `require_approval` with no stage-5 interceptor denies (`approval.unavailable`); a primary recorder error denies; `Ready` failing denies. |
 | 16 | Cancelled context | Cancelled before the request chain: `deny` with `gateway.cancelled`, Forwarder not called. Cancelled during stage 6 with fail-open enabled, the interceptor returning `ctx.Err()`: `deny` with `gateway.cancelled`, `FailOpen` false. Recorders run in both cases. |
 | 17 | Timings | One `StageTiming` per interceptor and recorder that ran, measured with the injected clock. |
-| 18 | `New` with a duplicate name, a nil interceptor, a stage outside 1-6 or no `PrimaryRecorder` | Error. |
+| 18 | `New` with a duplicate name, a nil interceptor, a stage outside 1-6, no stage-1 interceptor (amended) or no `PrimaryRecorder` | Error. |
 | 19 | Credentials and payloads in logs | Before and after stage 1, none of these contain the test key, token or argument text: `slog` JSON and text handler output for `slog.Any("call", cc)` and `slog.Any("creds", cc.Credentials)`, `fmt.Sprintf` with `%v`, `%+v`, `%#v` and `%s` of `cc` and `cc.Credentials`, and `json.Marshal(cc)`. Credentials are empty after stage 1. |
 | 20 | Concurrency | Many parallel `Run` calls under `-race` with shared interceptors. |
 | 21 | Stage 3 returns `RedactFindings` | Not denied; payload unchanged at stage 3; a stage-4 finding configured as `allow` (logged only) is redacted; a finding configured as `deny` still denies; final verdict `redact`. |
@@ -617,10 +658,10 @@ From the task plan's acceptance criteria, plus the rules above:
 | 23 | The call's context is cancelled after forwarding | Recorders still run with a live context and write the event. |
 | 24 | The primary recorder returns an error | Telemetry recorder runs after it and receives `deny` with `audit.unavailable`. |
 | 25 | Shadow mode with a recorder error | `deny`. |
-| 26 | Method routing | `initialize` and `ping` run stage 1, the `Ready` check, forwarding and the recorders, and no stage-2 to stage-6 interceptor runs; `resources/read` and an unknown method are denied with `gateway.method_not_allowed` and no stage-2 to stage-6 interceptor runs. |
+| 26 | Method routing (amended) | `ping` runs stage 1, the `Ready` check, forwarding and the recorders, and no stage-2 to stage-6 interceptor; `initialize` and `server/discover` also run stage 6; `tools/call` as a notification is denied and recorded, never forwarded; `resources/read` and an unknown method are denied with `gateway.method_not_allowed` and no stage-2 to stage-6 interceptor runs. |
 | 27 | `ForwarderFunc` | Satisfies `Forwarder` (compile-time assertion). |
 | 28 | `Outcome.Allowed` | True only for allow and redact; false for deny, `require_approval` and the zero value. |
-| 29 | Fail-open enabled, failures caused by the call's content | A stage-3 interceptor returns `Deny("policy.eval_error", ...)` (as for a Rego conflict); a stage-4 interceptor returns `Deny("detect.unprocessable", ...)` (as for invalid UTF-8 or broken base64); a stage-6 interceptor returns an error that does not wrap `ErrUnavailable`. Each is denied with its rule ID (`gateway.stage_error` for the plain error), `FailOpen` false, Forwarder not called for the stage-3 and stage-4 cases. |
+| 29 | Fail-open enabled, failures caused by the call's content | A stage-3 interceptor returns `Deny("policy.eval_error", ...)` (as for a Rego conflict); a stage-4 interceptor returns `Deny("detect.unprocessable", ...)` (as for invalid UTF-8 or broken base64); a stage-6 interceptor returns an error that is not marked with `Unavailable`. Each is denied with its rule ID (`gateway.stage_error` for the plain error), `FailOpen` false, Forwarder not called for the stage-3 and stage-4 cases. |
 | 30 | Shadow mode, Forwarder fails or the call is cancelled | `UpstreamError` with code 0: `Decision` deny with `upstream.unavailable`, `Allowed()` false, `Result` nil, `UpstreamErr` set; with code -32602: `upstream.error`; context cancelled during `Forward`: `gateway.cancelled`. In no case is the outcome allowed with an empty result. |
 
 ## Consequences
@@ -633,14 +674,14 @@ From the task plan's acceptance criteria, plus the rules above:
 - Shadow mode, fail-open, audit ordering and timings are cross-cutting features implemented once in the pipeline.
 - `CallContext` is a plain struct with raw JSON payloads, so `internal/pipeline` does not depend on the MCP message model and stays a leaf package.
 - Credentials and payloads cannot reach a log through ordinary logging or formatting of the call.
-- Fail-open applies only to errors marked `ErrUnavailable`. Crafted input produces a decision or an unmarked error, both of which deny, so it cannot trigger fail-open; an interceptor that forgets to classify a failure fails closed.
+- Fail-open applies only to errors marked with `Unavailable`. Crafted input produces a decision or an unmarked error, both of which deny, so it cannot trigger fail-open; an interceptor that forgets to classify a failure fails closed.
 
 **Negative**
 
 - Interceptors receive a mutable `*CallContext`; the ownership rules are only partly enforced by the type system. Review must check them.
 - Payloads are `json.RawMessage`; stages that need typed access decode them with `internal/mcp` helpers, which costs a parse per stage. If profiling shows this matters, T-04 or a later task can cache one decoded view on the `CallContext`.
 - A held approval occupies a goroutine and a connection for up to `approvals.timeout_seconds`, and the transport's request timeout must be longer than that. This is acceptable for the expected volume and is bounded by the timeout.
-- Stage authors must classify failures: an unavailable dependency wraps `ErrUnavailable`, everything else is a `Deny` with a rule ID. A dependency error that is not wrapped is safe (it denies) but loses the benefit of fail-open during an incident; tests per stage check the wrapping.
+- Stage authors must classify failures: an unavailable dependency is returned with `Unavailable`, everything else is a `Deny` with a rule ID. A dependency error that is not marked is safe (it denies) but loses the benefit of fail-open during an incident; tests per stage check the marking.
 - The audit write after forwarding can still fail after the side effect has happened. The pre-forward `Ready` check makes this rare but cannot rule it out without a two-phase (intent, then result) audit record, which would double the audit writes per call.
 
 **Follow-up**
@@ -648,7 +689,7 @@ From the task plan's acceptance criteria, plus the rules above:
 - T-04 implements this package with the tests above, at least 80% coverage, and a benchmark of an empty pipeline (target: under 5 µs per call).
 - T-04 adds an import rule (`depguard` in `.golangci.yml`) that forbids `internal/pipeline` from importing other `internal/` packages and stage packages from importing each other (see [Package dependency rules](../ARCHITECTURE.md#package-dependency-rules)).
 - T-05 and T-06 add a circuit breaker per upstream in the Forwarder.
-- T-10, T-11, T-15, T-16, T-21 and T-24 include the content-failure cases under fail-open in their acceptance tests (malformed or adversarial payloads, oversized values, an unparsable tool definition, a Rego conflict, an undefined decision), each expecting `deny` with its rule ID, and wrap `ErrUnavailable` only for unavailable dependencies (sidecar, Redis, bundle or rule pack not loaded).
+- T-10, T-11, T-15, T-16, T-21 and T-24 include the content-failure cases under fail-open in their acceptance tests (malformed or adversarial payloads, oversized values, an unparsable tool definition, a Rego conflict, an undefined decision), each expecting `deny` with its rule ID, and use `Unavailable` only for unavailable dependencies (sidecar, Redis, bundle or rule pack not loaded).
 - T-07 adds `outcome: upstream_error` to the audit event; T-22 keeps upstream errors out of the policy-deny counts.
 - If audit records ever have to cover side effects without exception, a later ADR adds an intent record written before forwarding.
 

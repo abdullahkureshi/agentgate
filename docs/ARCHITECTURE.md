@@ -234,7 +234,7 @@ The gateway inspects tool traffic. Other MCP methods follow a fixed, conservativ
 
 ### Protocol eras
 
-MCP has two eras: **legacy** (2025-06-18, 2025-11-25: `initialize` handshake) and **modern** (2026-07-28: stateless, version in every request). AgentGate speaks both and relays within one era; it does not translate. The transport checks version, era and, on HTTP, that headers and body agree before the pipeline runs. A message whose era is unclear is refused. The rules, the version errors and what does not work are in [ADR-005](adr/ADR-005-mcp-protocol-eras.md).
+MCP has two eras: **legacy** (2025-06-18, 2025-11-25: `initialize` handshake) and **modern** (2026-07-28: stateless, version in every request). AgentGate speaks both and relays within one era; it does not translate. The transport checks version, era and, on HTTP, that headers and body agree before the pipeline runs. A message whose era is unclear is refused. The gateway learns the era of an MCP server only from an answer of that server; until then it refuses modern requests and asks the client to try again. The rules, the version errors and what does not work are in [ADR-005](adr/ADR-005-mcp-protocol-eras.md).
 
 ### `tools/call`
 
@@ -266,11 +266,13 @@ sequenceDiagram
 
 | Method | Path |
 | --- | --- |
-| `initialize` (legacy), `server/discover` (modern) | Stage 1, the pre-forward audit check, relayed, stage 6 (the result can carry `instructions` for the model) and stage 7. The gateway hides capabilities it does not inspect |
-| `notifications/initialized`, `ping` (legacy), `notifications/cancelled` | Stage 1, the pre-forward audit check and stage 7; relayed |
+| `initialize` (legacy), `server/discover` (modern) | Stage 1, the pre-forward audit check, relayed, stage 6 (the result can carry `instructions` for the model) and stage 7. The gateway builds the `params` for the server itself and hides capabilities it does not inspect |
+| `notifications/initialized`, `ping` (legacy), `notifications/cancelled` | Stage 1, the pre-forward audit check and stage 7; relayed without any text from the client ([ADR-005](adr/ADR-005-mcp-protocol-eras.md), rule 8) |
 | `resources/*`, `prompts/*`, `completion/*` | Denied by default with a JSON-RPC error until a later task adds inspection for them (open question, see [DECISIONS.md](DECISIONS.md)) |
 | Server-to-client requests (`sampling/createMessage`, `elicitation/create`, `roots/list`), and `input_required` results, their modern form | Denied by default; out of scope for v1 |
 | Any other or unknown method | Denied after stage 1 with `gateway.method_not_allowed` (fail closed) |
+
+A message that the transport refuses before stage 1 (malformed, unclear era, wrong version) is written to the log, not to the audit trail.
 
 ## State and scaling
 
