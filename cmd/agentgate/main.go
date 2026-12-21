@@ -22,9 +22,18 @@ func main() {
 
 // run executes the command line and returns the process exit code.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "config" {
+		return runConfig(args[1:], stdout, stderr)
+	}
+
 	flags := flag.NewFlagSet("agentgate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	showVersion := flags.Bool("version", false, "print the version and exit")
+	flags.Usage = func() {
+		_, _ = fmt.Fprintln(stderr, "Usage of agentgate:")
+		flags.PrintDefaults()
+		_, _ = fmt.Fprintln(stderr, "\nCommands:\n  config validate <file>\tcheck a gateway.yaml file and print OK or every problem")
+	}
 
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

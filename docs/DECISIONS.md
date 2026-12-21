@@ -146,3 +146,58 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** the Rego input document does not include the enforcement mode, and the gateway queries `data.agentgate.tools.decision` by default (configurable as `policy.query`).
 - **Reason:** a bundle that branched on the mode would make shadow results differ from what enforcement does, defeating FR-15. The query path matches the spec's example policy (`package agentgate.tools`).
 - **Alternatives:** pass the mode and forbid branching on it by convention (unenforceable).
+
+## 2026-12-16 | T-03 | YAML parser and JSON Schema validator
+
+- **Decision:** `go.yaml.in/yaml/v3` v3.0.6 (MIT and Apache-2.0) parses `gateway.yaml`; `github.com/santhosh-tekuri/jsonschema/v6` v6.0.3 (Apache-2.0) validates it against `schemas/gateway.schema.json`. The validator brings `golang.org/x/text` v0.14.0 (BSD-3-Clause) as an indirect dependency.
+- **Reason:** the standard library has neither. `go.yaml.in/yaml/v3` is the maintained continuation of the archived `gopkg.in/yaml.v3` by the YAML organisation; `jsonschema/v6` supports draft 2020-12, ships the metaschemas (no network access) and returns structured errors, so messages can be written without echoing values.
+- **Alternatives:** `gopkg.in/yaml.v3` (archived); `sigs.k8s.io/yaml` (adds a dependency on top of a YAML parser); `github.com/xeipuuv/gojsonschema` (no draft 2020-12, unmaintained); Go struct checks only (the convention asks for a published JSON Schema).
+
+## 2026-12-16 | T-03 | Secret fields take only `${ENV_NAME}`
+
+- **Decision:** three fields are secret fields: `upstreams[].token`, `approvals.webhook_url` and `approvals.signing_secret`. Each must be exactly one `${ENV_NAME}` reference; there is no inline form and no default. A `${...}` anywhere else is an error, and so are credentials in `upstreams[].url` and `policy.bundle`. Messages name the field and the variable, never a value, and schema messages are rewritten so no document value is repeated.
+- **Reason:** the spec forbids secrets in `gateway.yaml`. Allowing `${...}` in every field would let a secret flow into a field that is logged or echoed; recognising "secret-looking" inline values by pattern would miss some. Rejecting anything but a reference is simpler and complete.
+- **Alternatives:** expand `${...}` everywhere (secrets can leak through ordinary fields); a `_file` variant that reads a mounted file (can be added later).
+
+## 2026-12-16 | T-03 | Configuration details beyond the spec example
+
+- **Decision:** `fail_open` uses `until` as in ADR-003 (not `expires`). A new `request_timeout_seconds` (default 60, or `approvals.timeout_seconds` + 60 when approvals are set) must be longer than the approval timeout, as ADR-004 step 8 asks of T-03. `listen` defaults to `127.0.0.1:8443`. Detector defaults: `secrets` and `injection` on and always required, `pii` and `ml` off (they need a sidecar). No rate limit applies unless `limits` is set (T-12 decides defaults). `approvals.on_timeout` accepts only `deny`. Anchors, aliases, merge keys, custom tags, duplicate keys and multi-document files are rejected; the file is at most 1 MiB.
+- **Reason:** follow the accepted ADRs; choose the more restrictive option where the spec is silent (loopback listener, no YAML features that hide or multiply content).
+- **Alternatives:** `0.0.0.0` by default (exposes the listener on every interface); a fixed request timeout (a valid approval configuration would fail with it).
+
+## 2026-12-16 | T-03 | The schema is embedded through a `schemas` Go package
+
+- **Decision:** `schemas/schemas.go` embeds `gateway.schema.json` with `go:embed`; `internal/config` imports it. The schema's `$id` is its raw GitHub URL, and it is compiled from the embedded copy only.
+- **Reason:** `go:embed` cannot reach files outside the package directory, and one file must stay the single source for both the binary and editor tooling. The package imports nothing from `internal/`, so `config` stays a leaf in the dependency rules.
+- **Alternatives:** a copy of the schema inside `internal/config` with a test that compares the two; reading the schema from disk at startup (the binary would depend on a file next to it).
+
+## 2026-12-16 | T-03 | Configuration problems are reported in two passes
+
+- **Decision:** the first pass reports YAML, schema and `${...}` placement problems; the cross-field checks (unique names, `url` or `command` per transport, credentials in URLs, listen address, timeouts, `fail_open`) run only when the first pass is clean. Each pass reports all of its problems at once, sorted by field path.
+- **Reason:** the cross-field checks need a document of the right shape; running them on a broken one gives misleading follow-up errors.
+- **Alternatives:** one pass with best-effort decoding (duplicate or confusing messages).
+
+## 2026-12-19 | T-03 | Stricter values than the schema types allow
+
+- **Decision:** `fail_open.until` takes RFC 3339 with upper case `T` and `Z` and no leap second; `calls_per_minute` is at most 1000000000; query parameters with a credential-like name are rejected in `upstreams[].url`. The bare user `git` is allowed in an ssh `policy.bundle` URL. The field path of an invalid `limits.per_agent` or `limits.per_tool` key comes from the schema location of the failed keyword, not from the instance location that the validator reports.
+- **Reason:** everything the schema accepts must also decode in Go, or the error has no field path. A token in a query string is an inline secret that ends up in access logs. `jsonschema/v6` v6.0.3 shares memory between the locations of `propertyNames` errors and sibling fields, so the reported path was sometimes wrong.
+- **Alternatives:** normalise lower case `t` and `z` and leap seconds before decoding (more code for forms nobody writes); reject every query string (some servers select a tenant there); repeat the key patterns in Go (two copies that can drift apart).
+
+## 2026-12-21 | T-03 | `audit.sinks` must include `stdout`
+
+- **Decision:** a cross-field check rejects an `audit.sinks` list without `stdout`. T-07 extends the check when it adds the file sink as a second primary sink.
+- **Reason:** `otlp` and `syslog` are export sinks (ADR-003), and the pipeline refuses to start without a `PrimaryRecorder` (ADR-004). The configuration check gives the same result earlier, with the field path.
+- **Alternatives:** add `stdout` silently (the file would not say what the gateway does); leave it to the pipeline (an error without a field path).
+
+## 2026-12-21 | T-03 | Zero limits, required detectors and hidden key names
+
+- **Decision:** `daily_budget_eur` must be greater than 0, like every other limit. `detectors.ml.required` defaults to `true`, as ADR-003 item 3 says for every detector. `request_timeout_seconds` goes up to 86460, so that the value derived from the longest approval timeout is valid when written out. Error messages show a key name only if it has no other characters than letters, digits, `.`, `_`, `/` and `-`, and never show a YAML tag or alias name.
+- **Reason:** 0 loaded as "not limited", the opposite of what it says. An unquoted secret that starts with `!` or `*`, or follows a colon without a space, is a tag, an alias or part of a key for YAML.
+- **Follow-up:** T-10 and T-11 log a `WARN` at startup when a built-in detector has `enabled: false`; the configuration accepts it, because it is explicit.
+- **Alternatives:** 0 as "no spending allowed" (a deny rule in policy says that better); hide all key names (a typo such as `colour` would be hard to find).
+
+## 2026-12-21 | T-03 | Credentials in `policy.bundle`
+
+- **Decision:** `policy.bundle` follows the credential rules of `upstreams[].url`, also for passwords with a slash and for the scp form. Only the bare user `git` over ssh is accepted. A location that can be read as `user:password@host` is rejected, except when the "password" is a port number followed by a path, as in `https://host:8443/path@v1`.
+- **Reason:** the file must not hold secrets, and a user name without a password is often a token.
+- **Alternatives:** accept any user name in the scp form (`TOKEN@host:path` would pass); reject every `@` (refs such as `path@v1` are common).
