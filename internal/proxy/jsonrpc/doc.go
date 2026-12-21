@@ -19,6 +19,9 @@
 //     the ID token is kept exactly as received.
 //   - params, result and error.data are kept as the exact input bytes and
 //     numbers are never converted to float64.
+//   - [Encode] writes one line. It copies those bytes unchanged except that a
+//     raw CR or LF between tokens becomes a space, so one message can never
+//     turn into several on a transport that frames by newline.
 //   - Error messages come from a fixed set of templates whose only
 //     variables are numbers. They never echo input.
 //

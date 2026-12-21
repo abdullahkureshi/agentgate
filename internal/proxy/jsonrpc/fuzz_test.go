@@ -19,6 +19,8 @@ func seedInputs() [][]byte {
 	out = append(out,
 		[]byte(nested(64)),
 		[]byte(nested(65)),
+		[]byte(smuggled("\n")),
+		[]byte("{\r\n"+j+",\"id\":\r7\n,\"error\":{\"code\":1,\"message\":\"a\\nb\",\"data\":[\r1,\n\"\\r\\n\"]}}\r\n"),
 		[]byte(`[`+strings.TrimSuffix(strings.Repeat(`{`+j+`,"method":"n"},`, 101), ",")+`]`), // B4
 	)
 	return out
@@ -26,7 +28,8 @@ func seedInputs() [][]byte {
 
 // FuzzParse checks the parser's properties: no panic; every failure
 // is a *Rejection with one of the five codes and a safe message; every
-// success round-trips and encodes idempotently.
+// success encodes to one line without a raw CR or LF, parses back to an equal
+// value and encodes idempotently.
 func FuzzParse(f *testing.F) {
 	for _, in := range seedInputs() {
 		f.Add(in)

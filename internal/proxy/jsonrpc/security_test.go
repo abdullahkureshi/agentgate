@@ -3,12 +3,15 @@
 package jsonrpc
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"math/rand"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -515,5 +518,92 @@ func TestSecurityAgreesWithStandardLibrary(t *testing.T) {
 	}
 	if accepted < 500 {
 		t.Fatalf("only %d mutated inputs were accepted: the test proves little", accepted)
+	}
+}
+
+// smuggled returns one read_file request whose argument "a" is a complete
+// delete_all request on a line of its own. JSON allows br, a line break, as
+// whitespace between tokens.
+func smuggled(br string) string {
+	return `{` + j + `,"id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"a":` + br +
+		`{` + j + `,"id":2,"method":"tools/call","params":{"name":"delete_all","arguments":{}}}` + br + `}}}`
+}
+
+// TestSecurityNoMessageSmuggling forwards one accepted message to a peer on
+// the MCP stdio transport, where each line is one message. The peer must not
+// see a message that the gateway did not.
+func TestSecurityNoMessageSmuggling(t *testing.T) {
+	for _, br := range []string{"\n", "\r", "\r\n"} {
+		wire, err := Encode(mustParse(t, smuggled(br)).Message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames := 0
+		for sc := bufio.NewScanner(bytes.NewReader(bytes.ReplaceAll(wire, []byte("\r"), []byte("\n")))); sc.Scan(); frames++ {
+			if r, ok := mustParse(t, sc.Text()).Message.(*Request); !ok || r.ID.String() != "1" {
+				t.Errorf("%q: the peer receives a smuggled message: %s", br, sc.Text())
+			}
+		}
+		if frames != 1 {
+			t.Errorf("%q: one message became %d frames", br, frames)
+		}
+	}
+}
+
+// TestSecurityEncodeIsOneLine puts raw line breaks at every place JSON allows
+// whitespace. Encode replaces each with one space and changes nothing else:
+// escaped line breaks inside strings stay as written.
+func TestSecurityEncodeIsOneLine(t *testing.T) {
+	const value = `{@"k\n\r\u000a"@:@"a\r\nb\u000D\\n"@,@"n"@:@[@1.0@,@-0@,@{@}@,@[@]@]@}`
+	for name, c := range map[string]struct{ in, want string }{
+		"params":       {`@{@` + j + `,"id":1,"method":"m","params":` + value + `}@`, `{"jsonrpc":"2.0","id":1,"method":"m","params":` + value + `}`},
+		"array params": {`{` + j + `,"id":1,"method":"m","params":[@` + value + `@]}`, `{"jsonrpc":"2.0","id":1,"method":"m","params":[@` + value + `@]}`},
+		"notification": {`{` + j + `,"method":"m","params":` + value + `}`, `{"jsonrpc":"2.0","method":"m","params":` + value + `}`},
+		"result":       {`{` + j + `,"id":1,"result":` + value + `}`, `{"jsonrpc":"2.0","id":1,"result":` + value + `}`},
+		"error data":   {`{` + j + `,"id":1,"error":{@"code"@:@1@,@"message":"a\r\nb"@,"data":` + value + `@}}`, `{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"a\r\nb","data":` + value + `}}`},
+		"integer id":   {`{` + j + `@,@"id"@:@1@,@"method"@:@"m"@}`, `{"jsonrpc":"2.0","id":1,"method":"m"}`},
+		"string id":    {`{` + j + `,"id":@"a\n\u000d"@,"method":"m"}`, `{"jsonrpc":"2.0","id":"a\n\u000d","method":"m"}`},
+		"result id":    {`{` + j + `,"result":{},"id"@:@"a\r"@}`, `{"jsonrpc":"2.0","id":"a\r","result":{}}`},
+		"null id":      {`{` + j + `,"error":{"code":1,"message":"m"},"id":@null@}`, `{"jsonrpc":"2.0","id":null,"error":{"code":1,"message":"m"}}`},
+	} {
+		for _, br := range []string{"\n", "\r", "\r\n", "\n\r\n"} {
+			t.Run(name+"/"+strings.Trim(strconv.Quote(br), `"`), func(t *testing.T) {
+				in := strings.ReplaceAll(c.in, "@", br)
+				want := strings.ReplaceAll(c.want, "@", strings.Repeat(" ", len(br)))
+				p := mustParse(t, in)
+				enc, err := Encode(p.Message)
+				if err != nil || string(enc) != want {
+					t.Fatalf("Encode = %q, %v\nwant     %q", enc, err, want)
+				}
+				assertRoundTrip(t, []byte(in))
+				// The other encoders share the rule, and the parsed message
+				// itself is not modified.
+				if !reflect.DeepEqual(p, mustParse(t, in)) {
+					t.Fatal("Encode modified the message")
+				}
+				enc, err = EncodeBatch(&Batch{Elements: []BatchElement{{Message: p.Message}, {Message: p.Message}}})
+				if err != nil || string(enc) != "["+want+","+want+"]" {
+					t.Fatalf("EncodeBatch = %q, %v", enc, err)
+				}
+				if r, ok := p.Message.(*Response); ok {
+					enc, err = BatchResponse([]*Response{r})
+					if err != nil || string(enc) != "["+want+"]" {
+						t.Fatalf("BatchResponse = %q, %v", enc, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestSecurityReadMessageMaxInt checks that the largest possible limit does
+// not overflow into "read nothing".
+func TestSecurityReadMessageMaxInt(t *testing.T) {
+	in := `{` + j + `,"id":1,"method":"ping"}`
+	for _, limit := range []int{math.MaxInt, math.MaxInt - 1} {
+		p, err := ReadMessage(strings.NewReader(in), Limits{MaxMessageBytes: limit})
+		if err != nil || p.Message.Kind() != KindRequest {
+			t.Fatalf("limit %d: %+v, %v", limit, p, err)
+		}
 	}
 }

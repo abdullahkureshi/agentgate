@@ -4,6 +4,7 @@ package jsonrpc
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"reflect"
@@ -75,8 +76,85 @@ func TestVectors(t *testing.T) {
 	}
 }
 
-// assertRoundTrip checks that Parse(Encode(Parse(b))) equals Parse(b), and
-// Encode is idempotent.
+// oneLine returns p with every raw CR and LF in its raw values replaced by a
+// space: what Parse must return for the encoded form of p.
+func oneLine(p Parsed) Parsed {
+	raw := func(v json.RawMessage) json.RawMessage {
+		if v == nil {
+			return nil
+		}
+		return bytes.ReplaceAll(bytes.ReplaceAll(v, []byte("\n"), []byte(" ")), []byte("\r"), []byte(" "))
+	}
+	msg := func(m Message) Message {
+		switch m := m.(type) {
+		case *Request:
+			return &Request{ID: m.ID, Method: m.Method, Params: raw(m.Params)}
+		case *Notification:
+			return &Notification{Method: m.Method, Params: raw(m.Params)}
+		case *Response:
+			r := &Response{ID: m.ID, Result: raw(m.Result)}
+			if m.Error != nil {
+				r.Error = &Error{Code: m.Error.Code, Message: m.Error.Message, Data: raw(m.Error.Data)}
+			}
+			return r
+		default:
+			return nil
+		}
+	}
+	if !p.IsBatch() {
+		return Parsed{Message: msg(p.Message)}
+	}
+	b := &Batch{Elements: make([]BatchElement, len(p.Batch.Elements))}
+	for i, e := range p.Batch.Elements {
+		b.Elements[i] = BatchElement{Message: msg(e.Message), Rejection: e.Rejection}
+	}
+	return Parsed{Batch: b}
+}
+
+// assertSameValues checks with encoding/json that the raw values of a and b
+// decode to the same JSON values, numbers compared as written.
+func assertSameValues(t testing.TB, a, b Message) {
+	t.Helper()
+	raws := func(m Message) []json.RawMessage {
+		switch m := m.(type) {
+		case *Request:
+			return []json.RawMessage{m.Params}
+		case *Notification:
+			return []json.RawMessage{m.Params}
+		case *Response:
+			if m.Error != nil {
+				return []json.RawMessage{m.Error.Data}
+			}
+			return []json.RawMessage{m.Result}
+		default:
+			return nil
+		}
+	}
+	decode := func(v json.RawMessage) (out any) {
+		if v == nil {
+			return nil
+		}
+		d := json.NewDecoder(bytes.NewReader(v))
+		d.UseNumber()
+		if err := d.Decode(&out); err != nil {
+			t.Fatalf("encoding/json: %v (%q)", err, trunc(string(v)))
+		}
+		return out
+	}
+	ra, rb := raws(a), raws(b)
+	if len(ra) != len(rb) {
+		t.Fatalf("kinds differ: %T and %T", a, b)
+	}
+	for i := range ra {
+		if (ra[i] == nil) != (rb[i] == nil) || !reflect.DeepEqual(decode(ra[i]), decode(rb[i])) {
+			t.Fatalf("value changed:\n%s\n%s", ra[i], rb[i])
+		}
+	}
+}
+
+// assertRoundTrip checks that Encode(Parse(b)) is one line, that it parses
+// back to the same message and the same JSON values, with only raw CR and LF
+// replaced by spaces, and that Encode is idempotent.
 func assertRoundTrip(t testing.TB, b []byte) {
 	t.Helper()
 	p1, err := Parse(b, Limits{})
@@ -92,12 +170,22 @@ func assertRoundTrip(t testing.TB, b []byte) {
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
+	if bytes.ContainsAny(enc1, "\r\n") {
+		t.Fatalf("Encode wrote a raw line break: %q", trunc(string(enc1)))
+	}
 	p2, err := Parse(enc1, Limits{})
 	if err != nil {
 		t.Fatalf("Parse(Encode): %v (%q)", err, trunc(string(enc1)))
 	}
-	if !reflect.DeepEqual(p1, p2) {
+	if !reflect.DeepEqual(oneLine(p1), p2) {
 		t.Fatalf("round trip differs:\n%#v\n%#v", p1, p2)
+	}
+	if p1.IsBatch() {
+		for i := range p1.Batch.Elements {
+			assertSameValues(t, p1.Batch.Elements[i].Message, p2.Batch.Elements[i].Message)
+		}
+	} else {
+		assertSameValues(t, p1.Message, p2.Message)
 	}
 	var enc2 []byte
 	if p2.IsBatch() {

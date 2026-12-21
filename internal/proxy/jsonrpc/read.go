@@ -5,6 +5,7 @@ package jsonrpc
 import (
 	"fmt"
 	"io"
+	"math"
 )
 
 // ReadMessage reads one message from r and parses it with Parse's rules. It
@@ -20,7 +21,13 @@ func ReadMessage(r io.Reader, lim Limits) (Parsed, error) {
 	if err != nil {
 		return Parsed{}, &Rejection{ID: NullID(), Err: InternalError()}
 	}
-	b, err := io.ReadAll(io.LimitReader(r, int64(lim.MaxMessageBytes)+1))
+	// One byte over the limit is enough to detect an oversized message. At
+	// math.MaxInt64 the extra byte would overflow, and no input is that long.
+	n := int64(lim.MaxMessageBytes)
+	if n < math.MaxInt64 {
+		n++
+	}
+	b, err := io.ReadAll(io.LimitReader(r, n))
 	if len(b) > lim.MaxMessageBytes {
 		return Parsed{}, &Rejection{ID: NullID(), Err: errSize(lim.MaxMessageBytes)}
 	}

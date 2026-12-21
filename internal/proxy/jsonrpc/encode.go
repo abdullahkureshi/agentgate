@@ -3,6 +3,7 @@
 package jsonrpc
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -15,9 +16,15 @@ var ErrEncode = errors.New("jsonrpc: cannot encode invalid message")
 
 // Encode writes m as compact JSON with the envelope members in a fixed
 // order: jsonrpc, id, method, params for requests and notifications;
-// jsonrpc, id, result or error for responses. The id token, params, result
-// and error.data are copied byte-exact; unknown envelope members of the
+// jsonrpc, id, result or error for responses. Unknown envelope members of the
 // parsed input are not written.
+//
+// The output is always one line. The id token, params, result and error.data
+// are copied byte-exact, except that each raw CR or LF becomes one space.
+// Those bytes can only be whitespace between tokens, so the JSON value and
+// the length stay the same. MCP's stdio transport frames messages by newline:
+// a line break copied from an HTTP body would let the sender smuggle in a
+// second message that was never inspected.
 //
 // Encode checks the message first, so it never writes invalid JSON: raw
 // values must be strict JSON, a request needs a string or integer ID and a
@@ -26,8 +33,8 @@ func Encode(m Message) ([]byte, error) {
 	return appendMessage(nil, m)
 }
 
-// EncodeBatch writes the batch as a JSON array in element order. It fails if
-// an element is a rejection: rejected elements have no message to forward.
+// EncodeBatch writes the batch as a JSON array in element order, on one line
+// like Encode. It fails if an element is a rejection: rejected elements have no message to forward.
 func EncodeBatch(b *Batch) ([]byte, error) {
 	if b == nil || len(b.Elements) == 0 {
 		return nil, ErrEncode
@@ -48,8 +55,8 @@ func EncodeBatch(b *Batch) ([]byte, error) {
 	return append(out, ']'), nil
 }
 
-// BatchResponse writes the responses to a batch as one JSON array, skipping
-// nil entries (the notifications, which get no response). It returns nil
+// BatchResponse writes the responses to a batch as one JSON array on one
+// line, skipping nil entries (the notifications, which get no response). It returns nil
 // and no error when nothing is left: then nothing must be sent.
 func BatchResponse(rs []*Response) ([]byte, error) {
 	var out []byte
@@ -84,7 +91,34 @@ func (r *Response) MarshalJSON() ([]byte, error) { return Encode(r) }
 
 const versionMember = `{"jsonrpc":"2.0"`
 
+// appendMessage appends m to dst as one line. Every encoder goes through it.
 func appendMessage(dst []byte, m Message) ([]byte, error) {
+	start := len(dst)
+	dst, err := appendEnvelope(dst, m)
+	if err != nil {
+		return nil, err
+	}
+	replaceLineBreaks(dst[start:])
+	return dst, nil
+}
+
+// replaceLineBreaks replaces each raw CR and LF in b, which must be valid
+// JSON, with a space. Strings hold line breaks only as escapes (\n), so only
+// whitespace between tokens changes.
+func replaceLineBreaks(b []byte) {
+	for _, c := range []byte{'\n', '\r'} {
+		for i := 0; ; i++ {
+			n := bytes.IndexByte(b[i:], c)
+			if n < 0 {
+				break
+			}
+			i += n
+			b[i] = ' '
+		}
+	}
+}
+
+func appendEnvelope(dst []byte, m Message) ([]byte, error) {
 	switch m := m.(type) {
 	case *Request:
 		if m == nil || !validRequestID(m.ID) {
