@@ -201,6 +201,7 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** `policy.bundle` follows the credential rules of `upstreams[].url`, also for passwords with a slash and for the scp form. Only the bare user `git` over ssh is accepted. A location that can be read as `user:password@host` is rejected, except when the "password" is a port number followed by a path, as in `https://host:8443/path@v1`.
 - **Reason:** the file must not hold secrets, and a user name without a password is often a token.
 - **Alternatives:** accept any user name in the scp form (`TOKEN@host:path` would pass); reject every `@` (refs such as `path@v1` are common).
+
 ## 2026-12-19 | T-02 | MCP revisions supported: 2026-07-28 (modern), 2025-11-25 and 2025-06-18 (legacy), dual-era
 
 - **Decision:** the gateway supports MCP 2026-07-28 (stateless: protocol version and client capabilities in every request's `_meta`) and the two `initialize`-handshake revisions 2025-11-25 and 2025-06-18. 2025-03-26 and 2024-11-05 are known but unsupported. The versions are one data table in `internal/mcp`. A request is classified as legacy (`initialize`), modern (`_meta` protocol version) or ambiguous; what to do with ambiguous traffic is left to the transports.
