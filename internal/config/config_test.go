@@ -242,6 +242,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"empty limit", minimal + "limits: { default: {} }\n", []string{"limits.default: must have at least 1 field(s)"}},
 		{"negative budget", minimal + "limits: { default: { daily_budget_eur: -1 } }\n", []string{"limits.default.daily_budget_eur: must be at least 0"}},
 		{"bad agent key", minimal + "limits: { per_agent: { '-x': { calls_per_minute: 1 } } }\n", []string{`limits.per_agent: invalid key "-x"`}},
+		{"bad tool key", minimal + "limits: { per_tool: { '-x': { calls_per_minute: 1 } } }\n", []string{`limits.per_tool: invalid key "-x"`}},
 		{"until not a date", minimal + "fail_open: { until: tomorrow }\n", []string{"fail_open.until: must be a valid date-time"}},
 
 		// Environment references and secrets.
