@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -280,5 +279,3 @@ func wantNoSecret(t *testing.T, where, s string) {
 		t.Errorf("%s holds the secret: %s", where, s)
 	}
 }
-
-var discard = slog.New(slog.NewTextHandler(io.Discard, nil))
