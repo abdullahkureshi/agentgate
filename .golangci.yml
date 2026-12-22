@@ -206,7 +206,7 @@ linters:
         proxy:
           list-mode: lax
           files:
-            - "**/internal/proxy/*.go"
+            - "**/internal/proxy/**"
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/approval
               desc: transports do not import stage packages
