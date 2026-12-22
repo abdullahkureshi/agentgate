@@ -21,13 +21,18 @@ type crash struct {
 // guarded runs f and returns the panic that ended it, if any. The deferred
 // function only recovers and stores. A log or clock call in there could panic
 // again, outside of any guard, and take the process down.
+//
+// Only a normal return of f counts as success. The value of recover does not
+// tell: with GODEBUG=panicnil=1 it is nil after panic(nil).
 func guarded(f func()) (c crash) {
+	c.hit = true
 	defer func() {
-		if v := recover(); v != nil {
-			c = crash{hit: true, value: v, stack: debug.Stack()}
+		if v := recover(); c.hit {
+			c.value, c.stack = v, debug.Stack()
 		}
 	}()
 	f()
+	c.hit = false
 	return c
 }
 

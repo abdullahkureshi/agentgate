@@ -57,6 +57,19 @@ func TestRunPanicDenies(t *testing.T) {
 	})
 }
 
+// TestRunNilPanicDenies: with this setting recover returns nil for panic(nil).
+func TestRunNilPanicDenies(t *testing.T) {
+	t.Setenv("GODEBUG", "panicnil=1")
+	r := newRig()
+	r.audit.ready = func(context.Context) error { panic(nil) }
+	wantDeny(t, r.run(t), ruleAuditUnavailable)
+	wantForwarded(t, r, false)
+
+	r = newRig()
+	r.audit.fn = func(context.Context, *CallContext, Outcome) error { panic(nil) }
+	wantDeny(t, r.run(t), ruleAuditUnavailable)
+}
+
 // TestRunStageErrorDenies is ADR-004 test 3.
 func TestRunStageErrorDenies(t *testing.T) {
 	for s := StageAuthenticate; s <= StageScanResult; s++ {
