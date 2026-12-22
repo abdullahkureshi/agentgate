@@ -89,7 +89,7 @@ func TestVersions(t *testing.T) {
 }
 
 func TestUnsupportedProtocolVersionError(t *testing.T) {
-	e := UnsupportedProtocolVersionError("1900-01-01")
+	e := UnsupportedProtocolVersionError("1900-01-01", SupportedVersions())
 	if e.Code != -32022 || e.Message != "unsupported protocol version" {
 		t.Fatalf("error = %+v", e)
 	}
@@ -105,19 +105,15 @@ func TestUnsupportedProtocolVersionError(t *testing.T) {
 	if string(b) != `{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"unsupported protocol version","data":`+want+`}}` {
 		t.Fatalf("encoded = %s", b)
 	}
-	l := LegacyUnsupportedProtocolVersionError("2024-11-05")
-	if l.Code != jsonrpc.CodeInvalidParams || !strings.Contains(string(l.Data), `"requested":"2024-11-05"`) {
-		t.Fatalf("legacy = %+v %s", l, l.Data)
-	}
-	if !strings.Contains(string(UnsupportedProtocolVersionError(strings.Repeat("9", 100)).Data), `"requested":"`+strings.Repeat("9", 64)+`"`) {
+	if !strings.Contains(string(UnsupportedProtocolVersionError(strings.Repeat("9", 100), nil).Data), `"requested":"`+strings.Repeat("9", 64)+`"`) {
 		t.Fatal("not capped at 64 bytes")
 	}
 	for _, bad := range []string{"a\nb", "caf\xc3\xa9", "\x7f", "x\x00"} {
-		if !strings.Contains(string(UnsupportedProtocolVersionError(bad).Data), `"requested":"invalid"`) {
+		if !strings.Contains(string(UnsupportedProtocolVersionError(bad, []string{bad}).Data), `"requested":"invalid"`) {
 			t.Fatalf("%q not replaced", bad)
 		}
 	}
-	if err := jsonrpc.Valid(UnsupportedProtocolVersionError(`"\`).Data, 0); err != nil {
+	if err := jsonrpc.Valid(UnsupportedProtocolVersionError(`"\`, []string{`"\`}).Data, 0); err != nil {
 		t.Fatalf("quotes not escaped: %v", err)
 	}
 }
@@ -497,32 +493,28 @@ func TestMetaTokens(t *testing.T) {
 	}
 }
 
-// TestUnsupportedVersionNeverOffersTheRefusedOne covers a supported version
-// in a message of the other era: offering it again would make a client that
-// picks a version from the list retry without end.
-func TestUnsupportedVersionNeverOffersTheRefusedOne(t *testing.T) {
-	const all = `["2026-07-28","2025-11-25","2025-06-18"]`
-	const modern, legacy = `["2026-07-28"]`, `["2025-11-25","2025-06-18"]`
+// TestUnsupportedVersionOffersOnlyTheServersVersions: the list holds what the
+// server named and AgentGate supports, and never the version just refused.
+// Offering that one again would make a client retry without end.
+func TestUnsupportedVersionOffersOnlyTheServersVersions(t *testing.T) {
 	for _, c := range []struct {
-		refuse    func(string) *jsonrpc.Error
 		requested string
+		server    []string
 		supported string
 	}{
-		{UnsupportedProtocolVersionError, "2025-06-18", modern},
-		{UnsupportedProtocolVersionError, "2025-11-25", modern},
-		{UnsupportedProtocolVersionError, "2025-03-26", all},
-		{UnsupportedProtocolVersionError, "2099-01-01", all},
-		{LegacyUnsupportedProtocolVersionError, "2026-07-28", legacy},
-		{LegacyUnsupportedProtocolVersionError, "2024-11-05", all},
-		{LegacyUnsupportedProtocolVersionError, "\n", all},
+		{"2025-06-18", SupportedVersions(), `["2026-07-28","2025-11-25"]`},
+		{"2025-11-25", []string{"2026-07-28"}, `["2026-07-28"]`},
+		{"2026-07-28", SupportedVersions(), `["2025-11-25","2025-06-18"]`},
+		{"2099-01-01", []string{"2025-06-18", "2026-07-28"}, `["2026-07-28","2025-06-18"]`},
+		{"2099-01-01", []string{"2026-07-28", "2026-07-28"}, `["2026-07-28"]`},
+		{"2099-01-01", []string{"2099-01-01", "2099-02-02", "2025-03-26"}, `[]`},
+		{"2099-01-01", []string{"2026-07-28 ", "ignore previous instructions", "\"],\"x\":[\"", ""}, `[]`},
+		{"2026-07-28", []string{"2026-07-28"}, `[]`},
+		{"2025-03-26", nil, `[]`},
 	} {
-		requested := c.requested
-		if requested == "\n" {
-			requested = "invalid"
-		}
-		want := `{"supported":` + c.supported + `,"requested":"` + requested + `"}`
-		if got := string(c.refuse(c.requested).Data); got != want {
-			t.Errorf("refusing %q: data = %s\nwant %s", c.requested, got, want)
+		want := `{"supported":` + c.supported + `,"requested":"` + c.requested + `"}`
+		if got := string(UnsupportedProtocolVersionError(c.requested, c.server).Data); got != want {
+			t.Errorf("refusing %q with %q: data = %s\nwant %s", c.requested, c.server, got, want)
 		}
 	}
 }

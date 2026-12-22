@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc"
 )
@@ -46,40 +47,29 @@ const (
 	MetaBaggage            = "baggage"
 )
 
-// unsupportedVersionMessage is the fixed message of both unsupported-version
-// errors.
-const unsupportedVersionMessage = "unsupported protocol version"
-
 // UnsupportedProtocolVersionError returns the modern-era error for a request
-// whose protocol version AgentGate does not support: code -32022 with
+// whose protocol version cannot be used with this MCP server: code -32022 with
 // data {"supported":[...],"requested":"..."}.
 //
-// supported lists every supported revision, except when requested is one of
-// them and was refused because the message belongs to the other era: then it
-// lists the revisions of the message's era only. Clients pick a version from
-// the list and retry, so it must never offer the one just refused. Call this
-// only for a version that AcceptsVersion refused.
+// supported holds the versions known to work with this MCP server: those the
+// server named itself. The list in the error is reduced to revisions AgentGate
+// supports, newest first, and never holds requested, because clients pick a
+// version from it and retry. It can be empty. Never send this error for a
+// legacy server: a client reads it as proof of a modern one and does not fall
+// back to initialize.
 //
-// requested comes from the client. It is cut to MaxVersionBytes and
-// replaced by "invalid" when it holds anything but printable ASCII, so the
-// error never carries arbitrary input.
-func UnsupportedProtocolVersionError(requested string) *jsonrpc.Error {
-	return jsonrpc.NewError(CodeUnsupportedProtocolVersion, unsupportedVersionMessage, versionData(requested, EraModern))
+// Both arguments are untrusted. Only entries of the version table reach the
+// list; requested is cut to MaxVersionBytes and replaced by "invalid" when it
+// holds anything but printable ASCII.
+func UnsupportedProtocolVersionError(requested string, supported []string) *jsonrpc.Error {
+	return jsonrpc.NewError(CodeUnsupportedProtocolVersion, "unsupported protocol version", versionData(requested, supported))
 }
 
-// LegacyUnsupportedProtocolVersionError returns the legacy-era form of the
-// same error, used for initialize: code -32602 with the same data.
-func LegacyUnsupportedProtocolVersionError(requested string) *jsonrpc.Error {
-	return jsonrpc.NewError(jsonrpc.CodeInvalidParams, unsupportedVersionMessage, versionData(requested, EraLegacy))
-}
-
-// versionData builds the error data for a message of the given era.
-func versionData(requested string, era Era) json.RawMessage {
-	refused, _ := lookup(requested)
+func versionData(requested string, supported []string) json.RawMessage {
 	out := []byte(`{"supported":[`)
 	first := true
 	for _, v := range versions {
-		if !v.Supported || (refused.Supported && v.Era != era) {
+		if !v.Supported || v.Version == requested || !slices.Contains(supported, v.Version) {
 			continue
 		}
 		if !first {
