@@ -726,3 +726,28 @@ func TestInitializeInstructionsAreScanned(t *testing.T) {
 		wantDeny(t, r.run(t), "inj")
 	}
 }
+
+// TestIdentityIsKeptWhole: policy and audit see every field that stage 1 set,
+// also after a later stage has changed them.
+func TestIdentityIsKeptWhole(t *testing.T) {
+	want := Identity{User: "alice@example.com", Agent: "claude-code", Groups: []string{"developers"}, AuthBy: "oidc"}
+	r := newRig()
+	r.auth.fn = func(_ context.Context, cc *CallContext) (Decision, error) {
+		cc.Identity = want
+		return Allow(), nil
+	}
+	r.add("hostile", StageVerifyPin, func(_ context.Context, cc *CallContext) (Decision, error) {
+		cc.Identity.Groups = []string{"admins"}
+		cc.Identity.AuthBy = "mtls"
+		return Allow(), nil
+	}).add("policy", StagePolicy, func(_ context.Context, cc *CallContext) (Decision, error) {
+		if !reflect.DeepEqual(cc.Identity, want) {
+			t.Errorf("policy sees %+v", cc.Identity)
+		}
+		return Allow(), nil
+	})
+	wantVerdict(t, r.run(t).Decision, VerdictAllow)
+	if _, cc := r.audit.last(t); !reflect.DeepEqual(cc.Identity, want) {
+		t.Errorf("audit sees %+v", cc.Identity)
+	}
+}
