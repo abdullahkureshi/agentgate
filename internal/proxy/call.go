@@ -25,7 +25,7 @@ type Conn struct {
 	Era            mcp.Era // EraAmbiguous until the connection has fixed one (ADR-005, rule 2)
 	Pending        bool    // an initialize is in flight
 	Version        string  // negotiated (legacy) or first accepted (modern) version
-	BoundSession   string  // CallContext.Session of the call that fixed the era
+	BoundSession   string  // CallContext.Session of the call that fixed the era; required when Era is legacy
 	GatewayVersion string  // sent as clientInfo.version; empty means "dev"
 	Upstream       Upstream
 }
@@ -53,6 +53,7 @@ const (
 	msgCapabilities  = "invalid params: _meta must hold the client capabilities"
 	msgMultiRound    = "invalid params: inputResponses, requestState and task are not supported"
 	msgCancelledID   = `invalid params: "requestId" must be a string or an integer`
+	ruleEraMismatch  = "upstream.era_mismatch"
 	ruleEraUnknown   = "upstream.era_unknown"
 	defaultVersion   = "dev"
 	gatewayName      = "agentgate"
@@ -100,6 +101,11 @@ func NewCall(msg jsonrpc.Message, conn Conn, creds pipeline.Credentials, traceID
 		return nil, invalidRequest(msgNotCall)
 	}
 
+	if conn.Era == mcp.EraLegacy && conn.BoundSession == "" {
+		// A bug in the transport. The pipeline compares sessions only when this
+		// one is set, so any identity could use the connection.
+		return nil, jsonrpc.InternalError()
+	}
 	version, era, refusal := checkEra(method, params, conn)
 	if refusal != nil {
 		return nil, refusal
@@ -199,7 +205,7 @@ func checkVersion(method, version string, era mcp.Era, conn Conn, traceID string
 	case mcp.EraModern:
 		return mcp.UnsupportedProtocolVersionError(version, conn.Upstream.Versions)
 	case mcp.EraLegacy:
-		return invalidRequest(msgHandshake)
+		return jsonrpc.NewError(jsonrpc.CodeInvalidRequest, msgHandshake, errorData(ruleEraMismatch, traceID))
 	default:
 		return jsonrpc.NewError(CodeBlocked, msgEraUnknown, errorData(ruleEraUnknown, traceID))
 	}

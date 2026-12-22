@@ -41,8 +41,10 @@ var (
 	upUnknown = Upstream{Name: "files"}
 )
 
+// legacyConn is a connection that alice opened with initialize.
 func legacyConn() Conn {
-	return Conn{ID: "conn-1", Era: mcp.EraLegacy, Version: legacy, Upstream: upLegacy}
+	return Conn{ID: "conn-1", Era: mcp.EraLegacy, Version: legacy, Upstream: upLegacy,
+		BoundSession: pipeline.SessionKey(pipeline.Identity{User: "alice", Agent: "claude-code"}, "conn-1")}
 }
 
 func modernConn() Conn {

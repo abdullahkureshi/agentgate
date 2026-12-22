@@ -134,8 +134,8 @@ func TestNewCallUnsupportedVersion(t *testing.T) {
 		{"modern, dual-era server", "2099-01-01", named, -32022, "unsupported protocol version", `{"supported":["2026-07-28","2025-06-18"],"requested":"2099-01-01"}`},
 		{"modern, only unknown versions", "2099-01-01", Upstream{Era: mcp.EraModern, Versions: []string{"2099-01-01"}}, -32022,
 			"unsupported protocol version", `{"supported":[],"requested":"2099-01-01"}`},
-		{"legacy", "2099-01-01", upLegacy, -32600, "this MCP server needs the initialize handshake", ""},
-		{"legacy, wrong era", oldLegacy, upLegacy, -32600, "this MCP server needs the initialize handshake", ""},
+		{"legacy", "2099-01-01", upLegacy, -32600, "this MCP server needs the initialize handshake", ruleData("upstream.era_mismatch")},
+		{"legacy, wrong era", oldLegacy, upLegacy, -32600, "this MCP server needs the initialize handshake", ruleData("upstream.era_mismatch")},
 		{"unknown", "2099-01-01", upUnknown, -31001, blockedUnknown, ruleData("upstream.era_unknown")},
 		{"unknown, wrong era", oldLegacy, Upstream{Versions: []string{modern}}, -31001, blockedUnknown, ruleData("upstream.era_unknown")},
 	} {
@@ -301,6 +301,52 @@ func TestToolParamsAreKeptWhole(t *testing.T) {
 				t.Errorf("scanned %s", scanned)
 			}
 		})
+	}
+}
+
+// TestLegacyConnNeedsBoundSession: without the session that opened the
+// connection, the pipeline could not refuse another identity.
+func TestLegacyConnNeedsBoundSession(t *testing.T) {
+	decide := func(t *testing.T, msg jsonrpc.Message, conn Conn, key, result string) *pipeline.Outcome {
+		t.Helper()
+		cc, e := NewCall(msg, conn, pipeline.Credentials{APIKey: key}, traceID, received)
+		if e != nil {
+			t.Fatalf("NewCall = %d %s", e.Code, e.Message)
+		}
+		return newPipeline(t, &audit{}).Run(context.Background(), cc, NewForwarder(answers(result)))
+	}
+	call := request("tools/call", `{"name":"x"}`)
+
+	if out := decide(t, call, legacyConn(), "alice", callResult); !out.Allowed() {
+		t.Errorf("alice on her connection: %v", out)
+	}
+	if out := decide(t, call, legacyConn(), "bob", callResult); out.Decision.RuleID != "gateway.session_mismatch" {
+		t.Errorf("bob on alice's connection: %v", out)
+	}
+
+	unbound := legacyConn()
+	unbound.BoundSession = ""
+	for _, key := range []string{"alice", "bob"} {
+		for _, msg := range []jsonrpc.Message{
+			call, request("tools/list", ""), request("ping", ""), request("initialize", initParams),
+			notification("notifications/initialized", ""), notification("notifications/cancelled", `{"requestId":1}`),
+		} {
+			cc, e := NewCall(msg, unbound, pipeline.Credentials{APIKey: key}, traceID, received)
+			if cc != nil || e == nil || e.Code != -32603 {
+				t.Errorf("%s, %+v: context %v, error %v", key, msg, cc, e)
+			}
+		}
+	}
+
+	// A connection without an era has no session yet: initialize opens one, and
+	// while it is in flight the answer stays -32600.
+	opening := Conn{ID: "c", Upstream: upLegacy}
+	if out := decide(t, request("initialize", initParams), opening, "alice", initResult); !out.Allowed() {
+		t.Errorf("initialize: %v", out)
+	}
+	opening.Pending = true
+	if _, e := newCall(call, opening); e == nil || e.Code != -32600 {
+		t.Errorf("pending: %v", e)
 	}
 }
 

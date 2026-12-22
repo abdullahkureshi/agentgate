@@ -313,7 +313,8 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** where ADR-005 leaves a detail of `internal/proxy` open, the stricter reading applies.
   - **Client capabilities on a legacy connection.** `_meta["io.modelcontextprotocol/clientCapabilities"]` becomes `{}` whenever it is present in `tools/call` or `tools/list`, not only in modern requests.
   - **Legacy connection with an unusable version.** If the negotiated version is not a supported legacy one, the answer is -32603. Only the transport can cause this, and the answers for modern version errors would mislead a legacy client.
-  - **Era of the server unknown.** The `-31001` answer carries `data` with the rule `upstream.era_unknown` and the trace ID, also when it is sent before the pipeline runs.
+  - **Legacy connection without the session that opened it.** The answer is -32603 for every message. Only the transport can cause this, and without that session the pipeline could not refuse another identity.
+  - **Era of the server unknown or legacy.** The `-31001` answer ("try again") and the -32600 answer ("needs the initialize handshake") to a modern request carry `data` with the rule (`upstream.era_unknown`, `upstream.era_mismatch`) and the trace ID, also when they are sent before the pipeline runs. Such a refusal is only in the log, and the trace ID leads to it.
   - **Upstream messages.** A request without an ID, or a notification with one, is not built. A result for an unknown protocol version is refused.
   - **Responses.** A reserved MCP code that arrives without an answer written by the gateway still becomes `-31001`. A missing outcome and an allowed call without a result are -32603 and are reported to the caller as an error, because the audit event may say something else.
 - **Reason:** each case is a bug in the gateway or a server that mixes both eras. The safe answer costs nothing, and none of them occurs with a client and a server that follow MCP.
