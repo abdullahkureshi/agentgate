@@ -75,6 +75,7 @@ type Decision struct {
 
 	// RuleID identifies the rule that produced the verdict, e.g.
 	// "tools.unlisted", "secrets.aws-access-key", "ratelimit.agent.per_minute".
+	// The rule of an allow is not kept: in an Outcome, RuleID is empty for allow.
 	RuleID string
 
 	// Reason is a short, human-readable explanation. It is returned to the
@@ -209,7 +210,7 @@ type CallContext struct {
 	ToolHash     string             // stage 2, "sha256:<hex>"
 	Rate         RateInfo           // stage 3 (ratelimit), input to policy
 	SessionFlags []string           // stage 3 (detect.session), e.g. "returned_secret"; input to policy
-	Risk         map[string]float64 // stages 4 and 6: label -> highest score, e.g. "injection_score"
+	Risk         map[string]float64 // stages 2, 4 and 6: label -> highest score, e.g. "injection_score"
 	ApprovedBy   string             // stage 5
 
 	// Set by the pipeline.
@@ -435,7 +436,8 @@ type Options struct {
 // payloads are read-only.
 type Outcome struct {
 	// Decision is what is enforced: the transport returns Result to the agent
-	// when Allowed reports true, and a JSON-RPC error otherwise.
+	// when Allowed reports true, and a JSON-RPC error otherwise. For a plain
+	// allow, RuleID and Reason are empty, also when a stage set them.
 	Decision Decision
 
 	// Evaluated is what enforce mode would have decided. It differs from
@@ -478,7 +480,7 @@ func (p *Pipeline) Run(ctx context.Context, cc *CallContext, fwd Forwarder) *Out
 ### Semantics of `Run`
 
 1. **Ordering.** Request interceptors run in stage order 1, 2, 3, 4, 5; response interceptors in stage 6; recorders last. Within a stage, registration order decides (in stage 3: `ratelimit`, then `detect.session`, then `policy`). `New` does the sorting, so wiring code cannot reorder the spec's sequence. Which stages run at all depends on the method (step 15).
-2. **Merging.** The call's verdict is the most severe verdict so far: `deny` > `require_approval` > `redact` > `allow`. A stage cannot lower a verdict set by an earlier stage, except stage 5, whose job is to resolve `require_approval` (step 8). Each stage's detections are appended to `cc.Detections` in order.
+2. **Merging.** The call's verdict is the most severe verdict so far: `deny` > `require_approval` > `redact` > `allow`. A stage cannot lower a verdict set by an earlier stage, except stage 5, whose job is to resolve `require_approval` (step 8). Each stage's detections are appended to `cc.Detections` in order. The run starts with a plain `allow`, and at equal severity the first decision stays, so the rule ID and reason of a stage's `allow` never reach the `Outcome` or the audit event's decision.
 3. **Short-circuit on deny.** In enforce mode, the first `deny` (or `VerdictUnspecified`) stops the chain: later interceptors and the Forwarder do not run. Recorders still run.
 4. **Redact.** When a stage returns `VerdictRedact` with `Content`, the pipeline replaces the current payload (the whole `Params` in the request chain, `Result` in the response chain; amended) with `Decision.Content` before the next stage runs, so later stages see the redacted content and the upstream or agent never sees the original. Stages that redact replace matches with `[REDACTED:<rule-id>]` (T-11).
    - **Policy redact is an obligation.** A policy decision has no replacement payload, so at stage 3 `VerdictRedact` without `Content` (built with `RedactFindings`) is valid: the pipeline merges `redact`, leaves the payload unchanged and sets the redact obligation (`cc.RedactFindings()`). The scanners at stages 4 and 6 then treat every finding at or above its threshold as at least `redact`, whatever its configured action; a finding configured as `deny` still denies. This is how the spec's "`redact` (allow with masked content)" policy outcome is enforced. If nothing is found, the call proceeds unchanged and the audit event still records `redact` with the policy's rule ID.

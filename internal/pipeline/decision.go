@@ -62,6 +62,7 @@ type Decision struct {
 
 	// RuleID identifies the rule that produced the verdict, e.g.
 	// "tools.unlisted", "secrets.aws-access-key", "ratelimit.agent.per_minute".
+	// The rule of an allow is not kept: in an Outcome, RuleID is empty for allow.
 	RuleID string
 
 	// Reason is a short, human-readable explanation. It is returned to the
@@ -145,7 +146,8 @@ type Span struct {
 // payloads are read-only.
 type Outcome struct {
 	// Decision is what is enforced: the transport returns Result to the agent
-	// when Allowed reports true, and a JSON-RPC error otherwise.
+	// when Allowed reports true, and a JSON-RPC error otherwise. For a plain
+	// allow, RuleID and Reason are empty, also when a stage set them.
 	Decision Decision
 
 	// Evaluated is what enforce mode would have decided. It differs from

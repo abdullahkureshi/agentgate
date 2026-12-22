@@ -70,6 +70,19 @@ func TestRunNilPanicDenies(t *testing.T) {
 	wantDeny(t, r.run(t), ruleAuditUnavailable)
 }
 
+// TestAllowRuleIsNotKept: the audit event cannot name the rule of an allow.
+func TestAllowRuleIsNotKept(t *testing.T) {
+	r := newRig().add("policy", StagePolicy, func(context.Context, *CallContext) (Decision, error) {
+		return Decision{Verdict: VerdictAllow, RuleID: "tools.allowed", Reason: "listed"}, nil
+	})
+	out := r.run(t)
+	for _, d := range []Decision{out.Decision, out.Evaluated} {
+		if d.Verdict != VerdictAllow || d.RuleID != "" || d.Reason != "" {
+			t.Errorf("decision = %v", d)
+		}
+	}
+}
+
 // TestRunStageErrorDenies is ADR-004 test 3.
 func TestRunStageErrorDenies(t *testing.T) {
 	for s := StageAuthenticate; s <= StageScanResult; s++ {
