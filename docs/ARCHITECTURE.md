@@ -2,7 +2,7 @@
 
 This document describes how AgentGate is built: its components, trust boundaries, the decision sequence every call goes through, the Go packages that implement each part, and how the gateway scales. It is the map for contributors and the first stop for a security reviewer.
 
-> **Status: design, not yet implemented.** This is the design baseline for v1.0. Apart from the `agentgate` binary skeleton (`agentgate --version`), nothing described here is built yet: the packages, interfaces, configuration keys, metrics and latency figures are targets, not measured behaviour. The [Package map](#package-map) names the task in the project plan that builds each part. Once code exists, where the code and this document disagree, the code is wrong or this document is out of date; open an issue either way.
+> **Status: design, partly implemented.** This is the design baseline for v1.0. AgentGate cannot run as a gateway yet. What exists: configuration loading and `agentgate config validate` (`internal/config`), the JSON-RPC parser and the MCP message model (`internal/proxy/jsonrpc`, `internal/mcp`), the interceptor pipeline (`internal/pipeline`), and in `internal/proxy` the steps from a parsed message to a pipeline call and back. There are no transports, no stages, no audit log and no metrics yet, so everything else here, including the latency figures, is a target and not measured behaviour. The [Package map](#package-map) names the task in the project plan that builds each part. Where the code and this document disagree, the code is wrong or this document is out of date; open an issue either way.
 
 Requirements, SLOs and the threat model come from the [specification](SPEC.md). Decisions behind this design are recorded in the [ADRs](adr/README.md) and in [DECISIONS.md](DECISIONS.md).
 
@@ -170,7 +170,7 @@ Every spec stage maps to a named package. Packages marked *new* are not in the s
 | `cmd/agentgate` | Binary: flags, subcommands (`audit verify`, `pin approve`), calls `internal/gateway` | - | T-00, T-05, T-07, T-16 |
 | `internal/gateway` *(new)* | Composition root: builds stores, detectors, interceptors, recorders and transports from the configuration; owns startup, readiness and shutdown. Keeps `main` thin and testable | - | T-05 |
 | `internal/config` *(new)* | Load `gateway.yaml`, apply defaults, expand `${ENV}` secrets, validate against `schemas/gateway.schema.json`. Named in the task plan (T-03) but not in the spec layout | - | T-03 |
-| `internal/proxy` | Transports: stdio and Streamable HTTP listeners, upstream clients with timeouts and a circuit breaker per upstream, session handling, mapping `Outcome` to JSON-RPC responses; implements `pipeline.Forwarder` | Transport, 5 | T-05, T-06 |
+| `internal/proxy` | Transports: stdio and Streamable HTTP listeners, upstream clients with timeouts and a circuit breaker per upstream, session handling, mapping MCP messages to a `CallContext` and `Outcome` to JSON-RPC responses; implements `pipeline.Forwarder` | Transport, 5 | T-04 (mapping), T-05, T-06 |
 | `internal/proxy/jsonrpc` | JSON-RPC 2.0 types, batch handling, size limit, error codes | Transport | T-02 |
 | `internal/mcp` *(new)* | Typed views of MCP messages (`initialize`, `tools/list`, `tools/call`, results) on top of `jsonrpc`. Named in the task plan (T-02); separate from `proxy` so stage packages can decode MCP payloads without importing transports | Transport | T-02 |
 | `internal/pipeline` *(new)* | `Decision`, `CallContext`, `Interceptor`, `Recorder`, `Pipeline` ([ADR-004](adr/ADR-004-interceptor-pipeline.md)). Separate from `proxy` so stages depend on the decision model, not on transports | Orchestration | T-04 |
@@ -226,7 +226,7 @@ Rules that follow:
 - `internal/proxy` owns transports and JSON-RPC framing and knows nothing about specific stages; it receives a ready `*pipeline.Pipeline`.
 - Stage packages may read their own configuration section types from `internal/config`; `config` never imports a stage package.
 - No package-level mutable state. Dependencies (loggers, clocks, stores, HTTP clients) are passed to constructors. Hot-reloadable state (policy bundles, rule packs, pin files) is swapped atomically inside the owning package.
-- T-04 enforces the leaf rule for `pipeline` and the no-cross-stage rule with `depguard` in `.golangci.yml`, so `make lint` fails on a violation.
+- `depguard` in `.golangci.yml` enforces the leaf rule for `pipeline`, the no-cross-stage rule and the rule that `proxy` imports no stage package, so `make lint` fails on a violation.
 
 ## Data flow by MCP method
 

@@ -307,3 +307,14 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Reason:** these messages skip stage 4, so any text in them (`reason`, unknown members, `_meta`) would leave without inspection.
 - **Consequence:** MCP servers see `agentgate` as the client name in the handshake. Messages that the transport refuses before stage 1 are logged, not audited.
 - **Alternatives:** filter the members (known ones hold free text too); scan these messages as well (work for text the server does not need); refuse messages with unknown members (breaks clients that send extensions).
+
+## 2026-12-23 | T-04 | Stricter details in the message mapping
+
+- **Decision:** where ADR-005 leaves a detail of `internal/proxy` open, the stricter reading applies.
+  - **Client capabilities on a legacy connection.** `_meta["io.modelcontextprotocol/clientCapabilities"]` becomes `{}` whenever it is present in `tools/call` or `tools/list`, not only in modern requests.
+  - **Legacy connection with an unusable version.** If the negotiated version is not a supported legacy one, the answer is -32603. Only the transport can cause this, and the answers for modern version errors would mislead a legacy client.
+  - **Era of the server unknown.** The `-31001` answer carries `data` with the rule `upstream.era_unknown` and the trace ID, also when it is sent before the pipeline runs.
+  - **Upstream messages.** A request without an ID, or a notification with one, is not built. A result for an unknown protocol version is refused.
+  - **Responses.** A reserved MCP code that arrives without an answer written by the gateway still becomes `-31001`. A missing outcome and an allowed call without a result are -32603 and are reported to the caller as an error, because the audit event may say something else.
+- **Reason:** each case is a bug in the gateway or a server that mixes both eras. The safe answer costs nothing, and none of them occurs with a client and a server that follow MCP.
+- **Alternatives:** trust the transports to avoid these cases (two transports, so two places to get it wrong).
