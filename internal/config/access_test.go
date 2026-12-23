@@ -130,6 +130,17 @@ func TestAgentKeyNeverEchoed(t *testing.T) {
 	}
 }
 
+// TestPartOfAgentKeyIsFound: a key that was cut off, or that is inside a longer
+// string, is still an error and is not repeated.
+func TestPartOfAgentKeyIsFound(t *testing.T) {
+	for _, value := range []string{fakeAgentKey[:20], fakeAgentKey[:55], "x" + fakeAgentKey + "-y"} {
+		_, err := testLoader(nil).parse("gateway.yaml", []byte(minimal+"agents: [ { name: "+value+", key_sha256: ["+quoted(hashOf("x"))+"] } ]\n"))
+		if msg := mustValidationError(t, err).Error(); !strings.Contains(msg, "agents[0].name: holds an agent key") || strings.Contains(msg, fakeAgentKey[:20]) {
+			t.Errorf("%d bytes: %s", len(value), msg)
+		}
+	}
+}
+
 func TestKeyHashNeverPrinted(t *testing.T) {
 	hash := hashOf("one")
 	cfg := checkLoad(t, withAgents(""), "", "")
@@ -152,6 +163,11 @@ func TestKeyHashNeverPrinted(t *testing.T) {
 	decimal := strings.Trim(fmt.Sprint(sha256.Sum256([]byte("one"))), "[]")
 	if s := out.String(); strings.Contains(s, hash) || strings.Contains(s, raw) || strings.Contains(s, decimal) || !strings.Contains(s, redacted) {
 		t.Errorf("output shows a hash:\n%s", s)
+	}
+
+	// fmt uses Format, so String needs a call of its own.
+	if h.String() != redacted {
+		t.Error("String shows the hash")
 	}
 
 	var unset KeyHash
