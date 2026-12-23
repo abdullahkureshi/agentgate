@@ -126,8 +126,8 @@ func TestEveryEndIsRecorded(t *testing.T) {
 			ctx, cc, f := tt.call()
 			p.Run(ctx, cc, f)
 			cancel()
-			wantValid(t, log.String(), 1, 1)
-			m := decode(t, splitLines(log.String())[0])
+			wantCalls(t, log.String(), 1, 1)
+			m := decode(t, callLines(log.String())[0])
 			if got := fmt.Sprintf("%s %s %s", m["outcome"], m["decision"], m["rule"]); got != tt.want {
 				t.Errorf("event = %s, want %s", got, tt.want)
 			}
@@ -163,8 +163,8 @@ func TestHostileCall(t *testing.T) {
 		cc.TraceID, cc.RequestID, cc.ProtocolVersion = fmt.Sprint(i), s, s
 		p.Run(context.Background(), cc, testForwarder)
 	}
-	wantValid(t, buf.String(), uint64(len(hostile)), 1)
-	for i, line := range splitLines(buf.String()) {
+	wantCalls(t, buf.String(), uint64(len(hostile)), 1)
+	for i, line := range callLines(buf.String()) {
 		if n := strings.IndexFunc(line, func(r rune) bool { return r < 0x20 || r > 0x7e }); n >= 0 {
 			t.Errorf("line %d has the byte %#x", i+1, line[n])
 		}
@@ -215,12 +215,12 @@ func TestOrder(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	wantValid(t, sink.buf.String(), clients*calls, 1)
+	wantCalls(t, sink.buf.String(), clients*calls, 1)
 	next := make(map[any]int)
-	for i, line := range splitLines(sink.buf.String()) {
+	for i, line := range callLines(sink.buf.String()) {
 		m := decode(t, line)
-		if m["seq"] != float64(i+1) || m["request_id"] != fmt.Sprint(next[m["trace_id"]]) {
-			t.Fatalf("line %d: seq %v, client %v, request %v, want request %d", i+1, m["seq"], m["trace_id"], m["request_id"], next[m["trace_id"]])
+		if m["seq"] != float64(i+2) || m["request_id"] != fmt.Sprint(next[m["trace_id"]]) {
+			t.Fatalf("line %d: seq %v, client %v, request %v, want request %d", i+2, m["seq"], m["trace_id"], m["request_id"], next[m["trace_id"]])
 		}
 		next[m["trace_id"]]++
 	}
@@ -253,6 +253,6 @@ func TestTwoSinks(t *testing.T) {
 	if !run() {
 		t.Error("no recovery after one written event")
 	}
-	wantValid(t, first.String(), 5, 1)
-	wantValid(t, second.String(), 3, 1)
+	wantCalls(t, first.String(), 5, 1)
+	wantCalls(t, second.String(), 3, 1)
 }

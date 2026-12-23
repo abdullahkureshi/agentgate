@@ -94,13 +94,32 @@ type latency struct {
 
 // Values of "event" and "outcome".
 const (
-	eventToolCall = "tool_call"
-	eventMessage  = "mcp_message" // every other method
+	eventToolCall   = "tool_call"
+	eventMessage    = "mcp_message" // every other method
+	eventChainStart = "chain_start" // not a call: the first event of a chain
 
 	outcomeAllow         = "allow"
 	outcomeDeny          = "deny"
 	outcomeUpstreamError = "upstream_error" // blocked, but not by a decision
 )
+
+// chainStart is the first event of every chain. It has a type of its own,
+// because it has no call, no decision and no outcome.
+type chainStart struct {
+	Time           string `json:"time"`
+	Event          string `json:"event"`
+	Mode           string `json:"mode"`
+	GatewayVersion string `json:"gateway_version"`
+}
+
+func newChainStart(now time.Time, mode, version string) *chainStart {
+	return &chainStart{
+		Time:           now.UTC().Format(timeFormat),
+		Event:          eventChainStart,
+		Mode:           mode,
+		GatewayVersion: shorten(cmp.Or(version, "unknown"), maxShort),
+	}
+}
 
 // newEvent copies the loggable facts of a call. Text of the MCP server
 // (UpstreamError.Message and Err), Detection.Err and Detection.Span stay out:
@@ -217,11 +236,16 @@ func unit(score float64) float64 {
 
 // cut shortens s to at most n bytes and notes the field when it did.
 func (ev *event) cut(field, s string, n int) string {
+	short := shorten(s, n)
+	if len(short) < len(s) && !slices.Contains(ev.Truncated, field) {
+		ev.Truncated = append(ev.Truncated, field)
+	}
+	return short
+}
+
+func shorten(s string, n int) string {
 	if len(s) <= n {
 		return s
-	}
-	if !slices.Contains(ev.Truncated, field) {
-		ev.Truncated = append(ev.Truncated, field)
 	}
 	// Do not split a character. In invalid UTF-8 there may be none to keep whole.
 	for i := n; i > n-utf8.UTFMax; i-- {
@@ -232,9 +256,9 @@ func (ev *event) cut(field, s string, n int) string {
 	return s[:n]
 }
 
-// encode returns the event as a JSON object in printable ASCII. No value can
+// encode returns an event as a JSON object in printable ASCII. No value can
 // end the line or reach a terminal as a control or direction character.
-func (ev *event) encode() ([]byte, error) {
+func encode(ev any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

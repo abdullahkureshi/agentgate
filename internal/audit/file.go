@@ -3,6 +3,7 @@
 package audit
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,19 +15,28 @@ import (
 // must be a regular file, not a symbolic link (a link in the path of the
 // directory is followed), and on Unix not writable by the group or others.
 //
+// It writes the first event of a new chain and returns an error when that fails.
 // Events are written straight to the operating system, one write per event. They
 // survive a crash of the gateway, but are not synced to the disk one by one.
 func OpenFile(path string, opts Options) (*Recorder, error) {
+	r, err := newRecorder("audit.file", opts)
+	if err != nil {
+		return nil, err
+	}
 	f, torn, err := openLog(path)
 	if err != nil {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
-	r, err := newRecorder("audit.file", f, func() error { return errors.Join(f.Sync(), f.Close()) }, opts)
-	if err != nil {
-		_ = f.Close()
+	r.w, r.torn = f, torn
+	r.close = func() error { return errors.Join(f.Sync(), f.Close()) }
+	if err := r.start(opts.Version); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			go func() { _ = f.Close() }() // it can wait for the write that hangs
+		} else {
+			_ = f.Close()
+		}
 		return nil, err
 	}
-	r.torn = torn
 	return r, nil
 }
 

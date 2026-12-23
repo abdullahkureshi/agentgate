@@ -169,7 +169,11 @@ func TestKnownLimits(t *testing.T) {
 	// rewrite changes line n and computes every hash after it.
 	rewrite := func(n int) []string {
 		l := slices.Clone(a)
-		l[n] = reseal(t, l[n], "alice", "mallory")
+		if n == 0 {
+			l[n] = reseal(t, l[n], "enforce", "shadow")
+		} else {
+			l[n] = reseal(t, l[n], "alice", "mallory")
+		}
 		for i := n + 1; i < len(l); i++ {
 			l[i] = reseal(t, l[i], fmt.Sprint(decode(t, a[i-1])["hash"]), fmt.Sprint(decode(t, l[i-1])["hash"]))
 		}

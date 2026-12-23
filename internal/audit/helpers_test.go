@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -69,15 +70,21 @@ func record(t testing.TB, r *Recorder, tool string) {
 	}
 }
 
-// testLog returns the lines of one chain of n events, without line feeds.
+// testLog returns the lines of one chain of n events, without line feeds: the
+// start of the chain and n-1 calls.
 func testLog(t testing.TB, n int) []string {
 	t.Helper()
 	var buf bytes.Buffer
 	r := newTestRecorder(t, &buf)
-	for range n {
+	for range n - 1 {
 		record(t, r, "read_file")
 	}
 	return splitLines(buf.String())
+}
+
+// callLines returns the lines of a log without the first event of each chain.
+func callLines(log string) []string {
+	return slices.DeleteFunc(splitLines(log), func(l string) bool { return strings.Contains(l, `"event":"chain_start"`) })
 }
 
 func splitLines(s string) []string { return strings.Split(strings.TrimSuffix(s, "\n"), "\n") }
@@ -98,6 +105,22 @@ func wantValid(t testing.TB, log string, events uint64, chains int) *Report {
 	rep := verify(t, log)
 	if !rep.Valid() || rep.Events != events || len(rep.Chains) != chains {
 		t.Fatalf("valid=%t events=%d chains=%d problems=%v, want %d events in %d chains", rep.Valid(), rep.Events, len(rep.Chains), rep.Problems, events, chains)
+	}
+	return rep
+}
+
+// wantCalls checks a log of calls in some chains, each of which begins with its
+// start event.
+func wantCalls(t testing.TB, log string, calls uint64, chains int) *Report {
+	t.Helper()
+	rep := wantValid(t, log, calls+uint64(chains), chains) // #nosec G115 -- a small number
+	started := make(map[any]bool)
+	for i, line := range splitLines(log) {
+		m := decode(t, line)
+		if first := !started[m["chain_id"]]; first != (m["event"] == "chain_start") || first != (m["seq"] == 1.0) {
+			t.Fatalf("line %d has the event %v and seq %v, first of its chain: %t", i+1, m["event"], m["seq"], first)
+		}
+		started[m["chain_id"]] = true
 	}
 	return rep
 }

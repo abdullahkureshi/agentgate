@@ -23,8 +23,8 @@ func recordOne(t *testing.T, cc *pipeline.CallContext, out pipeline.Outcome) str
 	if err := r.Record(context.Background(), cc, out); err != nil {
 		t.Fatal(err)
 	}
-	wantValid(t, buf.String(), 1, 1)
-	return strings.TrimSuffix(buf.String(), "\n")
+	wantCalls(t, buf.String(), 1, 1)
+	return callLines(buf.String())[0]
 }
 
 // TestEventFormat fixes the documented format, the order of members included.
@@ -45,6 +45,7 @@ func TestEventFormat(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	r := newTestRecorder(t, &buf)
+	buf.Reset()
 	r.chain = chain{id: "c-00000000000000000000000000000000", hash: genesis("c-00000000000000000000000000000000")}
 	if err := r.Record(context.Background(), cc, denied("tools.deny", "not <allowed> & logged")); err != nil {
 		t.Fatal(err)

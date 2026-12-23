@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,8 +143,8 @@ func TestEveryCallIsRecorded(t *testing.T) {
 			if strings.Contains(buf.String(), fakeKey) {
 				t.Error("the log holds a payload, a credential or upstream text")
 			}
-			wantValid(t, buf.String(), uint64(len(want)), 1)
-			for _, line := range splitLines(buf.String()) {
+			wantCalls(t, buf.String(), uint64(len(want)), 1)
+			for _, line := range callLines(buf.String()) {
 				m := decode(t, line)
 				id := m["trace_id"].(string)
 				if got := fmt.Sprintf("%s/%s", m["outcome"], m["decision"]); got != want[id] {
@@ -202,12 +204,12 @@ func TestWriteFailure(t *testing.T) {
 	if d := run(); d.Verdict != pipeline.VerdictAllow {
 		t.Fatalf("after recovery: %v", d)
 	}
-	wantValid(t, sink.String(), 3, 1)
-	m := decode(t, splitLines(sink.String())[1])
+	wantCalls(t, sink.String(), 3, 1)
+	m := decode(t, callLines(sink.String())[1])
 	if m["events_lost"] != 3.0 || m["rule"] != "audit.unavailable" {
 		t.Errorf("event after the failure = %v", m)
 	}
-	if m := decode(t, splitLines(sink.String())[2]); m["events_lost"] != nil {
+	if m := decode(t, callLines(sink.String())[2]); m["events_lost"] != nil {
 		t.Errorf("events_lost is repeated: %v", m)
 	}
 }
@@ -215,7 +217,7 @@ func TestWriteFailure(t *testing.T) {
 // TestCutOffWrites fails a write after every possible number of bytes. The
 // events around it stay intact, and a cut-off event is always reported.
 func TestCutOffWrites(t *testing.T) {
-	size := len(testLog(t, 1)[0]) + 1
+	size := len(testLog(t, 3)[2]) + 1
 	for n := range size + 1 {
 		sink := &fakeSink{}
 		rec := newTestRecorder(t, sink)
@@ -229,11 +231,11 @@ func TestCutOffWrites(t *testing.T) {
 		record(t, rec, "read_file")
 		switch {
 		case n == 0:
-			wantValid(t, sink.String(), 3, 1)
+			wantCalls(t, sink.String(), 3, 1)
 		case n >= size-1: // the event is complete, at most the line feed was missing
-			wantValid(t, sink.String(), 4, 1)
+			wantCalls(t, sink.String(), 4, 1)
 		default:
-			if rep := wantProblem(t, sink.String(), 2, "not a complete audit event"); rep.ProblemCount != 1 || rep.Events != 3 {
+			if rep := wantProblem(t, sink.String(), 3, "not a complete audit event"); rep.ProblemCount != 1 || rep.Events != 4 {
 				t.Fatalf("after %d bytes: %d problems, %d events", n, rep.ProblemCount, rep.Events)
 			}
 		}
@@ -249,21 +251,34 @@ func TestCutOffWrites(t *testing.T) {
 	}
 	sink.fail(-1, nil)
 	record(t, rec, "x")
-	if rep := wantProblem(t, sink.String(), 1, "not a complete"); rep.Events != 1 || rep.ProblemCount != 2 {
+	if rep := wantProblem(t, sink.String(), 2, "not a complete"); rep.Events != 2 || rep.ProblemCount != 2 {
 		t.Errorf("report = %+v", rep)
 	}
 }
 
-type shortWriter struct{ bytes.Buffer }
+// shortWriter writes 3 bytes of each line, and says so without an error.
+type shortWriter struct {
+	bytes.Buffer
+	short bool
+}
 
-func (w *shortWriter) Write(p []byte) (int, error) { return w.Buffer.Write(p[:3]) }
+func (w *shortWriter) Write(p []byte) (int, error) {
+	if w.short {
+		p = p[:3]
+	}
+	return w.Buffer.Write(p)
+}
 
 func TestBadWriters(t *testing.T) {
-	if err := newTestRecorder(t, &shortWriter{}).Record(context.Background(), testCall("x"), allowed()); err == nil {
+	short := &shortWriter{}
+	rec := newTestRecorder(t, short)
+	short.short = true
+	if err := rec.Record(context.Background(), testCall("x"), allowed()); err == nil {
 		t.Error("a short write without an error was accepted")
 	}
-	sink := &fakeSink{panic: true}
-	rec := newTestRecorder(t, sink)
+	sink := &fakeSink{}
+	rec = newTestRecorder(t, sink)
+	sink.panic = true
 	for range 2 {
 		err := rec.Record(context.Background(), testCall("x"), allowed())
 		if err == nil || strings.Contains(err.Error(), fakeKey) || rec.Ready(context.Background()) == nil {
@@ -280,8 +295,9 @@ func TestBadWriters(t *testing.T) {
 // TestStalledSink: a write that hangs fails its call and the calls after it
 // when their time is over, and nothing is lost or reordered once it returns.
 func TestStalledSink(t *testing.T) {
-	sink := &fakeSink{block: make(chan struct{})}
+	sink := &fakeSink{}
 	rec := newTestRecorder(t, sink)
+	sink.block = make(chan struct{})
 	for i := range 3 {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		err := rec.Record(ctx, testCall("x"), allowed())
@@ -295,10 +311,153 @@ func TestStalledSink(t *testing.T) {
 	if err := rec.Ready(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	wantValid(t, sink.String(), 2, 1)
-	if m := decode(t, splitLines(sink.String())[1]); m["events_lost"] != 2.0 {
+	wantCalls(t, sink.String(), 2, 1)
+	if m := decode(t, callLines(sink.String())[1]); m["events_lost"] != 2.0 {
 		t.Errorf("events_lost = %v, want 2", m["events_lost"])
 	}
+}
+
+// TestBrokenFromTheStart: a sink that does not take the first event gives no
+// recorder, so there is no gateway that could forward a call.
+func TestBrokenFromTheStart(t *testing.T) {
+	full := errors.New("no space left on device")
+	block := make(chan struct{})
+	defer close(block)
+	for _, tt := range []struct {
+		name string
+		sink io.Writer
+		want error
+	}{
+		{"nothing written", &fakeSink{err: full}, full},
+		{"cut off", &fakeSink{err: full, limit: 40}, full},
+		{"short", &shortWriter{short: true}, io.ErrShortWrite},
+		{"panic", &fakeSink{panic: true}, nil},
+		{"hangs", &fakeSink{block: block}, context.DeadlineExceeded},
+	} {
+		start := time.Now()
+		rec, err := NewStdout(tt.sink, testOptions())
+		if err == nil || rec != nil || tt.want != nil && !errors.Is(err, tt.want) || strings.Contains(err.Error(), fakeKey) {
+			t.Errorf("%s: %v, %v", tt.name, rec, err)
+		}
+		if took := time.Since(start); took > 10*startTimeout {
+			t.Errorf("%s: took %v", tt.name, took)
+		}
+	}
+}
+
+// TestSinkBreaksLater fixes the limit that docs/audit.md describes: calls that
+// are at the MCP server when the sink breaks have no event. Each of them is
+// denied and named in the gateway's log, and no later call is forwarded.
+func TestSinkBreaksLater(t *testing.T) {
+	const calls = 50
+	var gatewayLog bytes.Buffer
+	sink := &fakeSink{}
+	p, err := pipeline.New(pipeline.Options{Logger: slog.New(slog.NewTextHandler(&gatewayLog, nil))}, testStages(), []pipeline.Recorder{newTestRecorder(t, sink)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sink.String()
+	var forwarded atomic.Int64
+	var arrived, done sync.WaitGroup
+	release := make(chan struct{})
+	fwd := pipeline.ForwarderFunc(func(context.Context, *pipeline.CallContext) (json.RawMessage, error) {
+		if forwarded.Add(1) <= calls {
+			arrived.Done()
+		}
+		<-release
+		return json.RawMessage(`{}`), nil
+	})
+	arrived.Add(calls)
+	for i := range calls {
+		done.Go(func() {
+			cc := testCall("read")
+			cc.TraceID = fmt.Sprintf("trace-%d.", i)
+			if out := p.Run(context.Background(), cc, fwd); out.Decision.RuleID != "audit.unavailable" {
+				t.Errorf("call %d: %v", i, out.Decision)
+			}
+		})
+	}
+	arrived.Wait()
+	sink.fail(0, errors.New("disk full"))
+	close(release)
+	done.Wait()
+	p.Run(context.Background(), testCall("read"), fwd)
+	if n := forwarded.Load(); n != calls || sink.String() != before {
+		t.Errorf("%d calls forwarded, want %d; log:\n%s", n, calls, sink.String())
+	}
+	for i := range calls {
+		found := false
+		for line := range strings.Lines(gatewayLog.String()) {
+			found = found || strings.Contains(line, fmt.Sprintf("trace-%d.", i)) && strings.Contains(line, "forwarded=true")
+		}
+		if !found {
+			t.Errorf("the gateway's log does not name call %d", i)
+		}
+	}
+}
+
+// TestChainStart fixes the first event of a chain.
+func TestChainStart(t *testing.T) {
+	for _, tt := range []struct {
+		opts          Options
+		mode, version string
+	}{
+		{Options{Version: "v1.2.3"}, "enforce", "v1.2.3"},
+		{Options{Mode: pipeline.ModeShadow}, "shadow", "unknown"},
+		{Options{Version: "a\nb"}, "enforce", `a\nb`},
+		{Options{Version: strings.Repeat("v", 1000)}, "enforce", strings.Repeat("v", maxShort)},
+	} {
+		tt.opts.Now, tt.opts.Logger = func() time.Time { return testNow }, quiet()
+		var buf bytes.Buffer
+		rec, err := NewStdout(&buf, tt.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Ready(context.Background()); err != nil {
+			t.Error(err)
+		}
+		wantCalls(t, buf.String(), 0, 1)
+		id := chainOf(t, splitLines(buf.String())[0])
+		want := `{"chain_id":"` + id + `","seq":1,"time":"2026-12-24T09:14:22.481Z","event":"chain_start","mode":"` + tt.mode +
+			`","gateway_version":"` + tt.version + `","prev_hash":"` + genesis(id) + `"}`
+		if got := unseal(splitLines(buf.String())[0]); got != want {
+			t.Errorf("event =\n%s\nwant\n%s", got, want)
+		}
+	}
+}
+
+// cancelSink ends the context of the write that it is doing.
+type cancelSink struct {
+	bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (s *cancelSink) Write(p []byte) (int, error) {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return s.Buffer.Write(p)
+}
+
+// TestWriteAtTheDeadline: a write that succeeds just when its time is over
+// leaves the log working, whatever Record returned.
+func TestWriteAtTheDeadline(t *testing.T) {
+	sink := &cancelSink{}
+	rec := newTestRecorder(t, sink)
+	const rounds = 3000
+	for i := range rounds {
+		ctx, cancel := context.WithCancel(context.Background())
+		rec.writing <- struct{}{} // no other write runs: sink.cancel is not in use
+		sink.cancel = cancel
+		<-rec.writing
+		_ = rec.Record(ctx, testCall("x"), allowed())
+		rec.writing <- struct{}{} // the write has ended
+		<-rec.writing
+		if err := rec.Ready(context.Background()); err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+	}
+	wantCalls(t, sink.String(), rounds, 1)
 }
 
 // TestConcurrentFailures mixes failing and good writes; the chain never forks.
@@ -322,7 +481,7 @@ func TestConcurrentFailures(t *testing.T) {
 	sink.fail(-1, nil)
 	record(t, rec, "x")
 	total := 0.0
-	for _, line := range splitLines(sink.String()) {
+	for _, line := range callLines(sink.String()) {
 		total++
 		if n, ok := decode(t, line)["events_lost"].(float64); ok {
 			total += n

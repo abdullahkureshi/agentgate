@@ -17,7 +17,7 @@ import (
 	"github.com/abdullahkureshi/agentgate/internal/pipeline"
 )
 
-// writeAudit writes two chains of three events and returns the path.
+// writeAudit writes two chains of three calls and returns the path.
 func writeAudit(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "audit.log")
@@ -50,10 +50,10 @@ func runCLI(args ...string) (code int, stdout, stderr string) {
 func TestAuditVerify(t *testing.T) {
 	path := writeAudit(t)
 	code, stdout, stderr := runCLI("audit", "verify", path)
-	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "OK: "+path+": 6 event(s) in 2 chain(s)\n") {
+	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "OK: "+path+": 8 event(s) in 2 chain(s)\n") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	last := regexp.MustCompile(`(?m)^  c-[0-9a-f]{32} events=3 last=(sha256:[0-9a-f]{64})$`).FindAllStringSubmatch(stdout, -1)
+	last := regexp.MustCompile(`(?m)^  c-[0-9a-f]{32} events=4 last=(sha256:[0-9a-f]{64})$`).FindAllStringSubmatch(stdout, -1)
 	if len(last) != 2 {
 		t.Fatalf("stdout = %q", stdout)
 	}
@@ -79,14 +79,14 @@ func TestAuditVerify(t *testing.T) {
 	if code, _, _ := runCLI("audit", "verify", short); code != 0 {
 		t.Error("a missing end is documented as not visible without --expect-last")
 	}
-	edited := write(strings.Replace(string(data), lines[4], strings.Replace(lines[4], "read_file", "send_mail", 1), 1))
+	edited := write(strings.Replace(string(data), lines[5], strings.Replace(lines[5], "read_file", "send_mail", 1), 1))
 	for _, tt := range []struct {
 		name string
 		args []string
 		code int
 		want string
 	}{
-		{"edited line", []string{edited}, 2, "\n  line 5: the hash does not match"},
+		{"edited line", []string{edited}, 2, "\n  line 6: the hash does not match"},
 		{"many problems", []string{write(strings.Repeat("x\n", 30))}, 2, "and 10 more"},
 		{"empty", []string{write("")}, 2, "no events"},
 		{"missing end", []string{"--expect-last", last[1][1], short}, 2, "no chain ends with the expected hash"},

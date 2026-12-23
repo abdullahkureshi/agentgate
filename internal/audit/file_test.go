@@ -44,8 +44,8 @@ func TestRestart(t *testing.T) {
 			t.Fatal("a closed file was accepted")
 		}
 	}
-	rep := wantValid(t, readFile(t, path), 6, 3)
-	if rep.Chains[0].ID == rep.Chains[1].ID || rep.Chains[0].Events != 2 {
+	rep := wantCalls(t, readFile(t, path), 6, 3)
+	if rep.Chains[0].ID == rep.Chains[1].ID || rep.Chains[0].Events != 3 {
 		t.Errorf("chains = %+v", rep.Chains)
 	}
 	if fi, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
@@ -70,8 +70,8 @@ func TestRestartAfterCrash(t *testing.T) {
 		record(t, r, "x")
 		_ = r.Close()
 		if tt.valid {
-			wantValid(t, readFile(t, path), 4, 2)
-		} else if rep := wantProblem(t, readFile(t, path), 2, "not a complete"); rep.ProblemCount != 1 || rep.Events != 3 {
+			wantCalls(t, readFile(t, path), 3, 2)
+		} else if rep := wantProblem(t, readFile(t, path), 2, "not a complete"); rep.ProblemCount != 1 || rep.Events != 4 {
 			t.Errorf("report = %+v", rep)
 		}
 	}
@@ -92,7 +92,7 @@ func TestTwoWriters(t *testing.T) {
 		record(t, b, "b")
 	}
 	<-done
-	wantValid(t, readFile(t, path), 400, 2)
+	wantCalls(t, readFile(t, path), 400, 2)
 }
 
 func TestOpenFileRefuses(t *testing.T) {

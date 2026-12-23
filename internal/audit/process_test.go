@@ -61,9 +61,9 @@ func TestProcesses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rep := wantValid(t, readFile(t, path), processes*events, processes)
+	rep := wantCalls(t, readFile(t, path), processes*events, processes)
 	for _, c := range rep.Chains {
-		if c.Events != events {
+		if c.Events != events+1 {
 			t.Errorf("%s has %d events", c.ID, c.Events)
 		}
 	}
@@ -97,7 +97,7 @@ func TestKilledProcess(t *testing.T) {
 	r := openTestFile(t, path)
 	record(t, r, "after")
 	rep := verify(t, readFile(t, path))
-	if len(rep.Chains) != 4 || rep.ProblemCount > 3 || rep.Chains[3].ID != r.chain.id || rep.Chains[3].Events != 1 {
+	if len(rep.Chains) != 4 || rep.ProblemCount > 3 || rep.Chains[3].ID != r.chain.id || rep.Chains[3].Events != 2 {
 		t.Errorf("%d chains, problems %v", len(rep.Chains), rep.Problems)
 	}
 	for _, p := range rep.Problems {
@@ -122,7 +122,7 @@ func TestFileChangedWhileOpen(t *testing.T) {
 	if strings.HasPrefix(log, "\x00") {
 		t.Error("the file has a hole: it was not opened for appending")
 	}
-	wantProblem(t, log, 1, "starts with seq 2")
+	wantProblem(t, log, 1, "starts with seq 3")
 
 	if runtime.GOOS == "windows" {
 		return // renaming an open file depends on how it was opened
@@ -133,7 +133,7 @@ func TestFileChangedWhileOpen(t *testing.T) {
 	if err := r.Record(context.Background(), testCall("c"), allowed()); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(splitLines(readFile(t, path+".1"))); n != 2 {
+	if n := len(callLines(readFile(t, path+".1"))); n != 2 {
 		t.Errorf("%d lines in the renamed file", n)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

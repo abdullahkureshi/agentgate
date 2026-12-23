@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,15 +17,21 @@ import (
 
 // Options configures a Recorder. The zero value is valid.
 type Options struct {
-	Mode   pipeline.Mode    // the mode of the pipeline, for the event
-	Logger *slog.Logger     // told when the log fails and recovers; nil means slog.Default(). It must not write to the audit sink
-	Now    func() time.Time // nil means time.Now
+	Mode    pipeline.Mode    // the mode of the pipeline, for the event
+	Version string           // the version of the gateway, for the first event; empty means "unknown"
+	Logger  *slog.Logger     // told when the log fails and recovers; nil means slog.Default(). It must not write to the audit sink
+	Now     func() time.Time // nil means time.Now
 }
+
+// startTimeout is the limit for the first event. It is as long as the
+// pipeline's default for the events of a call.
+const startTimeout = 2 * time.Second
 
 // Recorder appends events to one sink. It is safe for concurrent use.
 type Recorder struct {
 	name  string
 	w     io.Writer
+	check func() error // whether w still is the log; nil means always
 	close func() error
 	mode  string
 	log   *slog.Logger
@@ -44,19 +51,28 @@ var _ pipeline.PrimaryRecorder = (*Recorder)(nil)
 
 // NewStdout returns the recorder "audit.stdout", which writes to w. The caller
 // passes the writer, because on the stdio transport the standard output of the
-// process carries MCP messages and must not be used.
+// process carries MCP messages and must not be used. It writes the first event
+// of the chain and returns an error when that fails or takes too long.
 func NewStdout(w io.Writer, opts Options) (*Recorder, error) {
 	if w == nil {
 		return nil, errors.New("audit: no writer")
 	}
-	return newRecorder("audit.stdout", w, func() error { return nil }, opts)
+	r, err := newRecorder("audit.stdout", opts)
+	if err != nil {
+		return nil, err
+	}
+	r.w = w
+	if err := r.start(opts.Version); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
-func newRecorder(name string, w io.Writer, closeSink func() error, opts Options) (*Recorder, error) {
+// newRecorder returns a recorder without a sink.
+func newRecorder(name string, opts Options) (*Recorder, error) {
 	r := &Recorder{
 		name:    name,
-		w:       w,
-		close:   closeSink,
+		close:   func() error { return nil },
 		log:     opts.Logger,
 		now:     opts.Now,
 		writing: make(chan struct{}, 1),
@@ -79,14 +95,41 @@ func newRecorder(name string, w io.Writer, closeSink func() error, opts Options)
 	return r, nil
 }
 
+// start writes the first event of the chain. A sink that is broken from the
+// start is found here, before a call can be forwarded.
+func (r *Recorder) start(version string) error {
+	body, err := encode(newChainStart(r.now(), r.mode, version))
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	defer cancel()
+	return r.write(ctx, body)
+}
+
 // Name implements pipeline.Recorder.
 func (r *Recorder) Name() string { return r.name }
 
 // Ready implements pipeline.PrimaryRecorder. It returns the error of the last
-// write, or nil when that one succeeded. It does no I/O.
+// write, or nil when that one succeeded. For a file it also checks, on Unix,
+// that the path still names it. It writes nothing.
 func (r *Recorder) Ready(context.Context) error {
+	if err := r.checkSink(); err != nil {
+		r.setHealth(err)
+		return err
+	}
 	if err := r.failure.Load(); err != nil {
 		return *err
+	}
+	return nil
+}
+
+func (r *Recorder) checkSink() error {
+	if r.check == nil {
+		return nil
+	}
+	if err := r.check(); err != nil {
+		return fmt.Errorf("audit: %s: %w", r.name, err)
 	}
 	return nil
 }
@@ -99,19 +142,31 @@ func (r *Recorder) Close() error { return r.close() }
 // event was handed to the sink. A write that takes longer than ctx allows goes
 // on in the background, and the ones after it wait: events are never reordered.
 func (r *Recorder) Record(ctx context.Context, cc *pipeline.CallContext, out pipeline.Outcome) error {
-	body, err := newEvent(r.now(), r.mode, cc, &out).encode()
+	body, err := encode(newEvent(r.now(), r.mode, cc, &out))
 	if err != nil {
 		return r.dropped(err)
 	}
+	return r.write(ctx, body)
+}
+
+// write appends one event, unless ctx ends first.
+func (r *Recorder) write(ctx context.Context, body []byte) error {
 	select {
 	case r.writing <- struct{}{}:
 	case <-ctx.Done():
 		return r.dropped(fmt.Errorf("audit: %s: waiting for an earlier write: %w", r.name, ctx.Err()))
 	}
+	var (
+		mu       sync.Mutex // keeps a timeout from hiding the result of a write that has ended
+		finished bool
+	)
 	done := make(chan error, 1)
 	go func() {
 		defer func() { <-r.writing }()
 		err := r.append(body)
+		mu.Lock()
+		defer mu.Unlock()
+		finished = true
 		r.setHealth(err)
 		done <- err
 	}()
@@ -119,10 +174,15 @@ func (r *Recorder) Record(ctx context.Context, cc *pipeline.CallContext, out pip
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		err := fmt.Errorf("audit: %s: write: %w", r.name, ctx.Err())
-		r.setHealth(err)
-		return err
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	if finished {
+		return <-done
+	}
+	err := fmt.Errorf("audit: %s: write: %w", r.name, ctx.Err())
+	r.setHealth(err)
+	return err
 }
 
 // dropped notes an event that never reached the sink.
@@ -135,13 +195,17 @@ func (r *Recorder) dropped(err error) error {
 // append writes one event. The chain moves on only when the event is complete
 // in the sink, so the next event links to what is really there.
 func (r *Recorder) append(body []byte) error {
+	if err := r.checkSink(); err != nil {
+		r.lost.Add(1)
+		return err
+	}
 	lost := r.lost.Load()
 	line, next := r.chain.line(body, lost)
 	data := line
 	if r.torn {
 		data = append([]byte{'\n'}, line...)
 	}
-	n, err := write(r.w, data)
+	n, err := writeTo(r.w, data)
 	if r.torn && n > 0 {
 		r.torn = false
 		n--
@@ -163,9 +227,9 @@ func (r *Recorder) append(body []byte) error {
 	return nil
 }
 
-// write calls w.Write and turns a panic or a wrong count into an error. It runs
+// writeTo calls w.Write and turns a panic or a wrong count into an error. It runs
 // in its own goroutine, where a panic would end the process.
-func write(w io.Writer, data []byte) (n int, err error) {
+func writeTo(w io.Writer, data []byte) (n int, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			// How much was written is unknown. Two bytes are more than the line

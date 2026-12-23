@@ -32,10 +32,10 @@ func TestTampering(t *testing.T) {
 		count  uint64
 	}{
 		{"edit", edit(func(l []string) []string { l[2] = swapText(l[2], `"decision":"allow"`, `"decision":"deny"`); return l }), 3, "the line was changed", 1},
-		{"edit first", edit(func(l []string) []string { l[0] = swapText(l[0], "alice", "mallo"); return l }), 1, "the line was changed", 2},
+		{"edit first", edit(func(l []string) []string { l[0] = swapText(l[0], "enforce", "shadow"); return l }), 1, "the line was changed", 2},
 		{"edit last", edit(func(l []string) []string { l[5] = swapText(l[5], "alice", "mallo"); return l }), 6, "the line was changed", 1},
 		{"edit and new hash", edit(func(l []string) []string { l[2] = seal(swapText(unseal(l[2]), "alice", "mallo")); return l }), 4, "event before it on line 3", 1},
-		{"edit first and new hash", edit(func(l []string) []string { l[0] = seal(swapText(unseal(l[0]), "alice", "mallo")); return l }), 2, "event before it on line 1", 1},
+		{"edit first and new hash", edit(func(l []string) []string { l[0] = seal(swapText(unseal(l[0]), "enforce", "shadow")); return l }), 2, "event before it on line 1", 1},
 		{"edit hash", edit(func(l []string) []string { l[2] = l[2][:len(l[2])-66] + strings.Repeat("0", 64) + `"}`; return l }), 3, "the line was changed", 2},
 		{"delete", edit(func(l []string) []string { return slices.Delete(l, 2, 3) }), 3, "seq is 4 but line 2 of the same chain has 2", 1},
 		{"delete first", edit(func(l []string) []string { return l[1:] }), 1, "starts with seq 2", 1},
@@ -83,7 +83,7 @@ func TestEveryByte(t *testing.T) {
 func TestDuplicateNames(t *testing.T) {
 	line := unseal(testLog(t, 1)[0])
 	for _, add := range []string{
-		`"decision":"deny"`, `"seq":1`, `"actor":{}`, `"\u0064ecision":"deny"`, `"x":{"a":1,"a":2}`, `"x":[{"b":{"a":[],"a":null}}]`,
+		`"mode":"shadow"`, `"seq":1`, `"event":{}`, `"\u006dode":"shadow"`, `"x":{"a":1,"a":2}`, `"x":[{"b":{"a":[],"a":null}}]`,
 	} {
 		wantProblem(t, seal(strings.TrimSuffix(line, "}")+","+add+"}")+"\n", 1, "occurs twice")
 	}
