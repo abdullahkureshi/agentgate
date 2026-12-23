@@ -72,15 +72,17 @@ func TestOutcomes(t *testing.T) {
 		want map[string]any
 	}{
 		{"allow", allowed(), map[string]any{"outcome": "allow", "decision": "allow", "rule": "", "evaluated": nil}},
-		{"redact", pipeline.Outcome{Decision: pipeline.RedactFindings("p", "mask")}, map[string]any{"outcome": "allow", "decision": "redact", "rule": "p"}},
-		{"deny", denied("r", "why"), map[string]any{"outcome": "deny", "decision": "deny", "rule": "r", "reason": "why"}},
+		{"redact", pipeline.Outcome{Decision: pipeline.RedactFindings("p", "mask"), Evaluated: pipeline.RedactFindings("p", "mask")}, map[string]any{"outcome": "allow", "decision": "redact", "rule": "p", "evaluated": nil}},
+		{"deny", denied("r", "why"), map[string]any{"outcome": "deny", "decision": "deny", "rule": "r", "reason": "why", "evaluated": nil}},
 		{"zero", pipeline.Outcome{}, map[string]any{"outcome": "deny", "decision": "unspecified"}},
 		{"shadow", pipeline.Outcome{Decision: a, Evaluated: d, Shadow: true}, map[string]any{"outcome": "allow", "decision": "allow",
 			"evaluated": map[string]any{"decision": "deny", "rule": "r", "reason": "why"}}},
 		{"fail open", pipeline.Outcome{Decision: a, Evaluated: d, FailOpen: true}, map[string]any{"fail_open": true,
 			"evaluated": map[string]any{"decision": "deny", "rule": "r", "reason": "why"}}},
 		{"upstream", pipeline.Outcome{Decision: d, Evaluated: d, UpstreamErr: &pipeline.UpstreamError{Code: -32602}},
-			map[string]any{"outcome": "upstream_error", "decision": "deny", "upstream_code": -32602.0}},
+			map[string]any{"outcome": "upstream_error", "decision": "deny", "upstream_code": -32602.0, "evaluated": nil}},
+		{"shadow, denied for another reason", pipeline.Outcome{Decision: pipeline.Deny("upstream.error", "it failed"), Evaluated: d, UpstreamErr: &pipeline.UpstreamError{Code: 1}},
+			map[string]any{"outcome": "upstream_error", "rule": "upstream.error", "evaluated": map[string]any{"decision": "deny", "rule": "r", "reason": "why"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,8 +197,18 @@ func TestOddNumbers(t *testing.T) {
 		cc.Detections = append(cc.Detections, pipeline.Detection{Score: s})
 	}
 	m := decode(t, recordOne(t, cc, allowed()))
+	for i, want := range []float64{1, 1, 0, 1} {
+		if got := m["detections"].([]any)[i].(map[string]any)["score"]; got != want {
+			t.Errorf("score of detection %d = %v, want %v", i, got, want)
+		}
+	}
 	if m["risk_score"] != 1.0 || m["latency_ms"].(map[string]any)["gateway"] != 0.0 {
 		t.Errorf("risk %v, latency %v", m["risk_score"], m["latency_ms"])
+	}
+	// NaN alone, because infinity counts as 1 too.
+	cc.Risk = map[string]float64{"nan": math.NaN()}
+	if m := decode(t, recordOne(t, cc, allowed())); m["risk_score"] != 1.0 {
+		t.Errorf("risk of NaN = %v, want 1", m["risk_score"])
 	}
 	// Without the time of receipt, the timings of the stages count.
 	cc = &pipeline.CallContext{Timings: []pipeline.StageTiming{{Stage: pipeline.StagePolicy, Duration: 1500 * time.Microsecond}}}

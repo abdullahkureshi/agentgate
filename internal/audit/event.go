@@ -159,7 +159,9 @@ func newEvent(now time.Time, mode string, cc *pipeline.CallContext, out *pipelin
 	ev.Rule = ev.cut("rule", out.Decision.RuleID, maxName)
 	ev.Reason = ev.cut("reason", out.Decision.Reason, maxReason)
 	ev.ApprovedBy = ev.cut("approved_by", cc.ApprovedBy, maxIdentity)
-	if out.Shadow || out.FailOpen {
+	// The verdicts can be the same although shadow mode did not enforce a deny:
+	// the call was forwarded and then failed. The rules tell them apart.
+	if out.Shadow || out.FailOpen || out.Evaluated.Verdict != out.Decision.Verdict || out.Evaluated.RuleID != out.Decision.RuleID {
 		ev.Evaluated = &evaluated{
 			Decision: out.Evaluated.Verdict.String(),
 			Rule:     ev.cut("evaluated.rule", out.Evaluated.RuleID, maxName),

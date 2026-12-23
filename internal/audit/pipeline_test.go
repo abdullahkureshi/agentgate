@@ -138,6 +138,42 @@ func TestEveryEndIsRecorded(t *testing.T) {
 	}
 }
 
+// TestShadowDenyThatFails: in shadow mode a call that enforce mode would have
+// denied keeps that decision in its event, also when the MCP server fails or the
+// client gives up. Both decisions are then a deny.
+func TestShadowDenyThatFails(t *testing.T) {
+	for name, want := range map[string]string{"error": "upstream.error", "down": "upstream.unavailable", "cancel": "gateway.cancelled"} {
+		for _, mode := range []pipeline.Mode{pipeline.ModeShadow, pipeline.ModeEnforce} {
+			ctx, cancel := context.WithCancel(context.Background())
+			fwd := pipeline.ForwarderFunc(func(ctx context.Context, _ *pipeline.CallContext) (json.RawMessage, error) {
+				switch name {
+				case "error":
+					return nil, &pipeline.UpstreamError{Code: -32602}
+				case "cancel":
+					cancel()
+					return nil, ctx.Err()
+				}
+				return nil, errors.New("connection refused")
+			})
+			var buf bytes.Buffer
+			newTestPipeline(t, pipeline.Options{Mode: mode}, newTestRecorder(t, &buf)).Run(ctx, testCall("deny"), fwd)
+			cancel()
+			wantCalls(t, buf.String(), 1, 1)
+			m := decode(t, callLines(buf.String())[0])
+			if mode == pipeline.ModeEnforce {
+				if m["rule"] != "tools.deny" || m["evaluated"] != nil {
+					t.Errorf("%s, enforce: rule %v, evaluated %v", name, m["rule"], m["evaluated"])
+				}
+				continue
+			}
+			evaluated, _ := m["evaluated"].(map[string]any)
+			if m["rule"] != want || evaluated["decision"] != "deny" || evaluated["rule"] != "tools.deny" {
+				t.Errorf("%s, shadow: rule %v, evaluated %v", name, m["rule"], evaluated)
+			}
+		}
+	}
+}
+
 // TestHostileCall sends strings of a hostile client through a real pipeline.
 // Each call has one event, on one ASCII line, that belongs to it.
 func TestHostileCall(t *testing.T) {
