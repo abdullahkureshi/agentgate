@@ -77,22 +77,65 @@ func TestRestartAfterCrash(t *testing.T) {
 	}
 }
 
-// TestTwoWriters: two recorders on one file mix their lines, not their chains.
-func TestTwoWriters(t *testing.T) {
+// TestOneWriter: a file has one recorder at a time. The one that is refused
+// changes nothing, the file can be read meanwhile, and Close ends the lock.
+func TestOneWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
-	a, b := openTestFile(t, path), openTestFile(t, path)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for range 200 {
-			_ = a.Record(context.Background(), testCall("a"), allowed())
+	a := openTestFile(t, path)
+	for range 3 {
+		record(t, a, "a")
+		if b, err := OpenFile(path, testOptions()); err == nil || b != nil || !strings.Contains(err.Error(), "in use by another process") {
+			t.Fatalf("second recorder: %v, %v", b, err)
 		}
-	}()
-	for range 200 {
-		record(t, b, "b")
 	}
-	<-done
-	wantCalls(t, readFile(t, path), 400, 2)
+	wantCalls(t, readFile(t, path), 3, 1)
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	record(t, openTestFile(t, path), "b")
+	wantCalls(t, readFile(t, path), 4, 2)
+}
+
+// TestOptionsBeforeFile: wrong options do not create a file.
+func TestOptionsBeforeFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	if _, err := OpenFile(path, Options{Mode: 9, Logger: quiet()}); err == nil {
+		t.Fatal("unknown mode accepted")
+	}
+	if _, err := os.Lstat(path); err == nil {
+		t.Error("the file was created before the options were checked")
+	}
+}
+
+// TestCheckPath: only the open file itself is the log.
+func TestCheckPath(t *testing.T) {
+	dir := t.TempDir()
+	path, other := filepath.Join(dir, "audit.log"), filepath.Join(dir, "other.log")
+	for _, p := range []string{path, other} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPath(path, f); err != nil {
+		t.Errorf("the open file: %v", err)
+	}
+	if err := checkPath(other, f); err == nil || !strings.Contains(err.Error(), "it was replaced") {
+		t.Errorf("another file: %v", err)
+	}
+	if err := checkPath(filepath.Join(dir, "missing.log"), f); err == nil || !strings.Contains(err.Error(), "renamed or deleted") {
+		t.Errorf("a missing file: %v", err)
+	}
+	if err := checkPath("a\x00b", f); err == nil || !strings.Contains(err.Error(), "cannot check") {
+		t.Errorf("a path that cannot be read: %v", err)
+	}
+	_ = f.Close()
+	if err := checkPath(path, f); err == nil {
+		t.Error("a closed file was accepted")
+	}
 }
 
 func TestOpenFileRefuses(t *testing.T) {
@@ -113,11 +156,6 @@ func TestOpenFileRefuses(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "missing")); err == nil {
 		t.Error("the directory was created")
 	}
-	path := filepath.Join(dir, "mode.log")
-	if _, err := OpenFile(path, Options{Mode: 9, Logger: quiet()}); err == nil {
-		t.Error("unknown mode accepted")
-	}
-
 	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "link")
 	if err := os.Symlink(target, link); err != nil {
 		t.Logf("no symbolic links here: %v", err)
@@ -128,6 +166,10 @@ func TestOpenFileRefuses(t *testing.T) {
 		}
 	}
 	if runtime.GOOS != "windows" {
+		path := filepath.Join(dir, "mode.log")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.Chmod(path, 0o620); err != nil { // #nosec G302 -- the wrong mode is the test.
 			t.Fatal(err)
 		}

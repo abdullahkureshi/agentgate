@@ -15,6 +15,11 @@ import (
 // must be a regular file, not a symbolic link (a link in the path of the
 // directory is followed), and on Unix not writable by the group or others.
 //
+// Only one process can have the file open for writing: OpenFile returns an
+// error when another one has it. Others can read it. When the path no longer
+// names the open file, for example after a rename, the recorder is not ready and
+// writes nothing. Windows does not let anyone rename or delete the open file.
+//
 // It writes the first event of a new chain and returns an error when that fails.
 // Events are written straight to the operating system, one write per event. They
 // survive a crash of the gateway, but are not synced to the disk one by one.
@@ -28,6 +33,9 @@ func OpenFile(path string, opts Options) (*Recorder, error) {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
 	r.w, r.torn = f, torn
+	if pathCanChange {
+		r.check = func() error { return checkPath(path, f) }
+	}
 	r.close = func() error { return errors.Join(f.Sync(), f.Close()) }
 	if err := r.start(opts.Version); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -40,7 +48,7 @@ func OpenFile(path string, opts Options) (*Recorder, error) {
 	return r, nil
 }
 
-// openLog opens the file for appending. torn reports that its last line has no
+// openLog opens and locks the file for appending. torn reports that its last line has no
 // line feed, for example after a crash.
 func openLog(path string) (f *os.File, torn bool, err error) {
 	// Before opening: opening a link would create its target, and opening a
@@ -52,8 +60,7 @@ func openLog(path string) (f *os.File, torn bool, err error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, false, err
 	}
-	// Reading is needed for the last byte.
-	f, err = os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600) // #nosec G304 -- the operator chooses the path.
+	f, err = openLocked(path)
 	if err != nil {
 		return nil, false, err
 	}
@@ -68,15 +75,11 @@ func openLog(path string) (f *os.File, torn bool, err error) {
 	if err != nil {
 		return f, false, err
 	}
-	named, err := os.Lstat(path)
-	if err != nil {
+	if err := checkLog(path, opened); err != nil {
 		return f, false, err
 	}
-	if err := checkLog(path, named); err != nil {
+	if err := checkPath(path, f); err != nil {
 		return f, false, err
-	}
-	if !os.SameFile(opened, named) {
-		return f, false, fmt.Errorf("%s was replaced while it was opened", path)
 	}
 	if opened.Size() == 0 {
 		return f, false, nil
@@ -86,6 +89,29 @@ func openLog(path string) (f *os.File, torn bool, err error) {
 		return f, false, err
 	}
 	return f, last[0] != '\n', nil
+}
+
+func errInUse(path string) error {
+	return fmt.Errorf("%s is in use by another process: every gateway needs its own audit file", path)
+}
+
+// checkPath reports an error unless path itself, not a link at that place,
+// names the open file f.
+func checkPath(path string, f *os.File) error {
+	opened, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("cannot check the open log file: %w", err)
+	}
+	named, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("the open log file is no longer at %s: it was renamed or deleted; move it back or restart the gateway", path)
+	case err != nil:
+		return fmt.Errorf("cannot check the open log file: %w", err)
+	case !os.SameFile(opened, named):
+		return fmt.Errorf("%s is no longer the open log file: it was replaced; move the old file back or restart the gateway", path)
+	}
+	return nil
 }
 
 func checkLog(path string, fi os.FileInfo) error {

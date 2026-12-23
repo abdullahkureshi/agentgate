@@ -3,12 +3,10 @@
 package audit
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -37,40 +35,61 @@ func TestChildProcess(t *testing.T) {
 	}
 }
 
-func startChild(t *testing.T, path string, events int) *exec.Cmd {
-	t.Helper()
+func childCommand(path string, events int) *exec.Cmd {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestChildProcess$") // #nosec G204 -- the test binary itself
 	cmd.Env = append(os.Environ(), childFile+"="+path, fmt.Sprintf("%s=%d", childEvents, events))
+	return cmd
+}
+
+func startChild(t *testing.T, path string, events int) *exec.Cmd {
+	t.Helper()
+	cmd := childCommand(path, events)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	return cmd
 }
 
-// TestProcesses: several processes append to one file at the same time. No
-// line is lost, mixed or overwritten.
-func TestProcesses(t *testing.T) {
+// TestOneProcess: while one process writes to a file, the start of another one
+// fails and leaves no trace in the file. When several start together, one wins.
+// Two processes on one file could damage each other's events: a write of one
+// that is cut off, and then a line of the other in the same line.
+func TestOneProcess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
-	const processes, events = 4, 300
+	const events = 20
+	r := openTestFile(t, path)
+	for range 2 {
+		record(t, r, "parent")
+		out, err := childCommand(path, events).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "in use by another process") {
+			t.Fatalf("a second process on the file: %v\n%s", err, out)
+		}
+	}
+	record(t, r, "parent")
+	wantCalls(t, readFile(t, path), 3, 1)
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	var children []*exec.Cmd
-	for range processes {
+	for range 4 {
 		children = append(children, startChild(t, path, events))
 	}
+	started := 0
 	for _, c := range children {
-		if err := c.Wait(); err != nil {
-			t.Fatal(err)
+		if c.Wait() == nil {
+			started++
 		}
 	}
-	rep := wantCalls(t, readFile(t, path), processes*events, processes)
-	for _, c := range rep.Chains {
-		if c.Events != events+1 {
-			t.Errorf("%s has %d events", c.ID, c.Events)
-		}
+	if started == 0 {
+		t.Fatal("no process could open the file after it was closed")
 	}
+	wantCalls(t, readFile(t, path), uint64(3+started*events), 1+started) // #nosec G115 -- small numbers
 }
 
-// TestKilledProcess kills a process while it writes and starts again. At most
-// the line it was writing is reported, and the new chain is intact.
+// TestKilledProcess kills a process while it writes and starts again. The lock
+// ends with the process, at most the line it was writing is reported, and the
+// new chain is intact.
 func TestKilledProcess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
 	for range 3 {
@@ -104,39 +123,5 @@ func TestKilledProcess(t *testing.T) {
 		if !strings.Contains(p.Reason, "a write was cut off") {
 			t.Errorf("line %d: %s", p.Line, p.Reason)
 		}
-	}
-}
-
-// TestFileChangedWhileOpen fixes what docs/audit.md says about a file that is
-// emptied or renamed under a running gateway: the first is visible in the log,
-// the second goes on in the renamed file.
-func TestFileChangedWhileOpen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "audit.log")
-	r := openTestFile(t, path)
-	record(t, r, "a")
-	if err := os.Truncate(path, 0); err != nil {
-		t.Fatal(err)
-	}
-	record(t, r, "b")
-	log := readFile(t, path)
-	if strings.HasPrefix(log, "\x00") {
-		t.Error("the file has a hole: it was not opened for appending")
-	}
-	wantProblem(t, log, 1, "starts with seq 3")
-
-	if runtime.GOOS == "windows" {
-		return // renaming an open file depends on how it was opened
-	}
-	if err := os.Rename(path, path+".1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Record(context.Background(), testCall("c"), allowed()); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(callLines(readFile(t, path+".1"))); n != 2 {
-		t.Errorf("%d lines in the renamed file", n)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("a new file: %v", err)
 	}
 }
