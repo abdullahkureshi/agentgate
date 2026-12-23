@@ -3,11 +3,11 @@ title = "AgentGate gitleaks config"
 [extend]
 useDefault = true
 
-# Keys made by "agentgate key generate", also behind other characters (key_agk_...).
+# Keys made by "agentgate key generate", also next to other characters (key_agk_..., agk_..._old).
 [[rules]]
 id = "agentgate-agent-key"
 description = "AgentGate agent key"
-regex = '''agk_[a-z2-7]{52}\b'''
+regex = '''agk_[a-z2-7]{52}'''
 keywords = ["agk_"]
 
 # List each fake test secret exactly. Do not allowlist whole paths.

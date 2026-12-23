@@ -78,7 +78,7 @@ Prefer `default: deny` with a list of allowed tools. The gateway logs a warning 
 
 Write the name as the MCP server reports it, without the server name: `push_files`, not `github/push_files`. The configuration check finds agents and servers that do not exist, but it cannot know the tools of a server.
 
-A call with a tool name that is empty or has spaces, `*`, control characters or invisible characters is always denied, because no deny rule could name it. Invisible characters include variation selectors (such as U+FE0F), fillers (such as U+3164) and everything else that Unicode marks as ignorable. A pattern with such a character is an error.
+A call with a tool name that is empty or has spaces, `*`, control characters or invisible characters is always denied, because no deny rule could name it. Invisible characters include variation selectors (such as U+FE0F), fillers (such as U+3164) and everything else that Unicode marks as ignorable. Some Persian, Sinhala and emoji names need such characters (U+200C, U+200D, U+FE0F); tools with these names cannot be called through the gateway. A pattern with such a character is an error.
 
 ## What the agent sees
 
