@@ -121,7 +121,7 @@ BROKEN: audit.log: 1 problem(s), 1206 intact event(s)
 
 - A removed, added or moved event is reported on the first line after the gap where the chain does not fit.
 - Lines of several chains may be mixed. Line ends may be CRLF. The file is read once and memory use does not grow with its size.
-- A write that was cut off by a full disk or a crash leaves an incomplete line. It is reported like any other problem, because it cannot be told apart from a change. The events around it are still checked: when it is the only problem, no recorded event is missing.
+- A write that was cut off by a full disk or a crash leaves an incomplete line. It is reported like any other problem, because it cannot be told apart from a change. The events around it are still checked: when it is the only problem, the events before and after it in the same chain still fit together.
 - If the gateway is running, the last line can be incomplete for a moment. Run the command again.
 
 ## What the chain proves, and what it does not
