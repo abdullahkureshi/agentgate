@@ -174,6 +174,8 @@ func TestWireToolsCall(t *testing.T) {
 			{"unlisted", bob, "bob", "write_file", wireBlocked(`no access rule allows tool \"write_file\" for this agent (tools.unlisted)`, "tools.unlisted")},
 			{"allow is exact", bob, "bob", "Read_file", wireBlocked(`no access rule allows tool \"Read_file\" for this agent (tools.unlisted)`, "tools.unlisted")},
 			{"invalid name", alice, "alice", `delete\u200b_repo`, wireBlocked(`invalid tool name \"delete\\u200b_repo\" (tools.invalid_name)`, "tools.invalid_name")},
+			{"invalid name, cut", alice, "alice", strings.Repeat(`\u0001`, 200), wireBlocked(`invalid tool name \"`+strings.Repeat(`\\x01`, 63)+`\"... (tools.invalid_name)`, "tools.invalid_name")},
+			{"variation selector", alice, "alice", `delete_repo\ufe0f`, wireBlocked(`invalid tool name \"delete_repo\\ufe0f\" (tools.invalid_name)`, "tools.invalid_name")},
 		} {
 			t.Run(e.name+" "+c.name, func(t *testing.T) {
 				params := e.meta + `"name":"` + c.tool + `","arguments":{"n":1.50}`

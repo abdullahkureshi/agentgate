@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/abdullahkureshi/agentgate/internal/config"
 	"github.com/abdullahkureshi/agentgate/internal/pipeline"
@@ -23,8 +24,14 @@ const (
 	ruleInvalidName = "tools.invalid_name"
 )
 
-// maxShownTool bounds the tool name in a reason. The client chooses the name.
-const maxShownTool = 128
+// The client chooses the tool name, so its part of a reason is bounded: the
+// bytes of the name, and the bytes after escaping, which can be four times as
+// many. The rest of a reason then fits in the 512 bytes that the transport
+// keeps, with the rule at its end.
+const (
+	maxShownTool    = 128
+	maxShownEscaped = 256
+)
 
 // AccessList is the Evaluator for the access section of gateway.yaml (FR-02). A
 // deny rule wins over every allow rule, whatever the order; a tool that no rule
@@ -185,8 +192,16 @@ func denied(r config.AccessRule, what string) pipeline.Decision {
 // shown quotes a tool name for a message. Everything but printable ASCII is
 // escaped, so a name cannot forge log lines or look like another one.
 func shown(tool string) string {
-	if len(tool) > maxShownTool {
-		return strconv.QuoteToASCII(tool[:maxShownTool]) + "..."
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(tool); {
+		_, size := utf8.DecodeRuneInString(tool[i:])
+		escaped := strconv.QuoteToASCII(tool[i : i+size])
+		escaped = escaped[1 : len(escaped)-1]
+		if i += size; i > maxShownTool || b.Len()+len(escaped) > maxShownEscaped {
+			return b.String() + `"...`
+		}
+		b.WriteString(escaped)
 	}
-	return strconv.QuoteToASCII(tool)
+	return b.String() + `"`
 }

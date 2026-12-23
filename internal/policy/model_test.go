@@ -100,7 +100,7 @@ var (
 	// UTF-8, next to letters that only look alike.
 	letters = []rune("aAkK\u212asS\u017f\u00df\u1e9eiI\u0130\u0131\u03c3\u03c2\u03a3\u01c4\u01c5\u01c6\u0430_\u00e9\u00c9\U00010400\U00010428")
 	// No rule can hold a name with one of these.
-	unusable = []string{" ", "*", "\x00", "\n", "\u200b", "\u202e", "\u00a0", "\u2028", "\ufeff", "\xff"}
+	unusable = []string{" ", "*", "\x00", "\n", "\u200b", "\u202e", "\u00a0", "\u2028", "\ufeff", "\xff", "\ufe0f", "\u3164", "\u034f", "\u2800"}
 )
 
 func pickOf[T any](rng *rand.Rand, from []T) T { return from[rng.IntN(len(from))] }

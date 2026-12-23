@@ -11,11 +11,24 @@ import (
 
 const (
 	ruleInvalidInput = "policy.invalid_input"
-	ruleHiddenTools  = "tools.hidden"
 	ruleBadList      = "tools.invalid_list"
+
+	// ruleHiddenTools says that Filter removed tools from a list. It is not
+	// content masking, although the verdict is redact: whoever counts or
+	// reports masked content reads CallContext.Detections, which Filter never
+	// adds to. The rule can also be missing from the outcome of a filtered
+	// list, because at equal severity the pipeline keeps the first decision.
+	// So register Filter after detect.result: the outcome then names a real
+	// masking when there is one.
+	ruleHiddenTools = "tools.hidden"
 )
 
-// Input is what an Evaluator decides on.
+// Input is what an Evaluator decides on. Interceptor asks about a call or a
+// tools/list request. Filter asks about each tool of a list, where no call
+// exists: Tool is set and List is false, as for a call, but there will be no
+// arguments. An evaluator that needs more than these fields must not deny a
+// Filter question for lack of them, or usable tools disappear from the list.
+// T-09, which adds the arguments, also adds a field that marks the question.
 type Input struct {
 	Identity pipeline.Identity
 	Server   string
@@ -61,7 +74,8 @@ func (i *Interceptor) Handle(ctx context.Context, cc *pipeline.CallContext) (pip
 
 // Filter removes the tools from a tools/list result that the agent may not
 // call, so that the agent does not plan with them. It is a convenience: every
-// call is checked by Interceptor.
+// call is checked by Interceptor. A tool whose calls need approval stays in the
+// list. For the rule of its decision, see ruleHiddenTools.
 type Filter struct{ evaluator Evaluator }
 
 // NewFilter returns the stage-6 interceptor. e must not be nil.

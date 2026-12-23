@@ -154,6 +154,9 @@ func TestToolsCall(t *testing.T) {
 		{"NUL", allow, []config.AccessRule{allowAll}, "delete_repo\x00", ruleInvalidName, ""},
 		{"space", allow, []config.AccessRule{allowAll}, " delete_repo", ruleInvalidName, ""},
 		{"zero width", allow, []config.AccessRule{allowAll}, "delete\u200b_repo", ruleInvalidName, `invalid tool name "delete\u200b_repo" (tools.invalid_name)`},
+		{"variation selector", allow, []config.AccessRule{noDelete}, "delete_repo\ufe0f", ruleInvalidName, `invalid tool name "delete_repo\ufe0f" (tools.invalid_name)`},
+		{"Hangul filler", allow, []config.AccessRule{rule("d", "*", "*", "delete_repo", deny)}, "delete_repo\u3164", ruleInvalidName, ""},
+		{"grapheme joiner, allow all", deny, []config.AccessRule{allowAll, noDelete}, "delete\u034f_repo", ruleInvalidName, ""},
 		{"bidi", allow, []config.AccessRule{allowAll}, "\u202edelete_repo", ruleInvalidName, ""},
 		{"star", allow, []config.AccessRule{allowAll}, "*", ruleInvalidName, ""},
 		{"invalid UTF-8", allow, []config.AccessRule{allowAll}, "a\xff", ruleInvalidName, `invalid tool name "a\xff" (tools.invalid_name)`},
@@ -176,6 +179,30 @@ func TestLongToolNameIsCut(t *testing.T) {
 	r := run(t, pipeline.ModeEnforce, a, "tools/call", strings.Repeat("a", 1<<20), `{}`)
 	if want := `access rule "r" denies tool "` + strings.Repeat("a", 128) + `"...`; r.out.Decision.Reason != want {
 		t.Errorf("reason has %d bytes, want %d", len(r.out.Decision.Reason), len(want))
+	}
+}
+
+// TestReasonFitsInMessage: the tool name is cut, never the rule. The transport
+// keeps 512 bytes of a reason.
+func TestReasonFitsInMessage(t *testing.T) {
+	id := strings.Repeat("r", 64)
+	denyAll := config.Access{Default: deny, Rules: []config.AccessRule{rule(id, "*", "*", "*", deny)}}
+	for _, c := range []struct {
+		access     config.Access
+		unit, want string // the name is unit, repeated
+	}{
+		{config.Access{Default: allow}, "\x01", `invalid tool name "` + strings.Repeat(`\x01`, 63) + `"... (tools.invalid_name)`},
+		{config.Access{Default: allow}, "\U000e0100", `invalid tool name "` + strings.Repeat(`\U000e0100`, 25) + `"... (tools.invalid_name)`},
+		{config.Access{Default: deny}, "\u0430", `no access rule allows tool "` + strings.Repeat(`\u0430`, 42) + `"... for this agent (tools.unlisted)`},
+		{config.Access{Default: deny}, "a", `no access rule allows tool "` + strings.Repeat("a", 128) + `"... for this agent (tools.unlisted)`},
+		// 128 bytes end inside the last character, which is dropped.
+		{config.Access{Default: deny}, "a\u20ac", `no access rule allows tool "` + strings.Repeat(`a\u20ac`, 32) + `"... for this agent (tools.unlisted)`},
+		{denyAll, "\U0001f600", `access rule "` + id + `" denies tool "` + strings.Repeat(`\U0001f600`, 25) + `"...`},
+	} {
+		d, err := accessList(t, c.access).Evaluate(context.Background(), Input{Identity: pipeline.Identity{Agent: "claude"}, Server: "fs", Tool: strings.Repeat(c.unit, 200)})
+		if err != nil || d.Reason != c.want || len(d.Reason) > 512 {
+			t.Errorf("%+q: %d bytes\n%s\nwant\n%s", c.unit, len(d.Reason), d.Reason, c.want)
+		}
 	}
 }
 
@@ -341,6 +368,43 @@ func TestShadowMode(t *testing.T) {
 	r = run(t, pipeline.ModeShadow, a, "tools/list", "", toolList)
 	if !r.out.Allowed() || string(r.out.Result) != toolList || !r.out.Shadow {
 		t.Errorf("tools/list: %v", r.out)
+	}
+}
+
+// TestFilterKeepsUsableTools: a tool that can be called with approval or with
+// masking stays in the list. Only a denied tool is removed.
+func TestFilterKeepsUsableTools(t *testing.T) {
+	const list = `{"tools":[{"name":"plain","inputSchema":{}},{"name":"held","inputSchema":{}},{"name":"masked","inputSchema":{}},{"name":"denied","inputSchema":{}}]}`
+	f := NewFilter(evaluatorFunc(func(in Input) (pipeline.Decision, error) {
+		if in.List || in.Server != "fs" || in.Identity.Agent != "claude" {
+			t.Errorf("input %+v", in)
+		}
+		switch in.Tool {
+		case "plain":
+			return pipeline.Allow(), nil
+		case "held":
+			return pipeline.RequireApproval("r", "needs approval"), nil
+		case "masked":
+			return pipeline.RedactFindings("r", "mask findings"), nil
+		default:
+			return pipeline.Deny("r", "no"), nil
+		}
+	}))
+	handle := func(list string) pipeline.Decision {
+		t.Helper()
+		d, err := f.Handle(context.Background(), &pipeline.CallContext{Method: "tools/list", Server: "fs", Identity: pipeline.Identity{Agent: "claude"}, Result: json.RawMessage(list)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	d := handle(list)
+	want := `{"tools":[{"name":"plain","inputSchema":{}},{"name":"held","inputSchema":{}},{"name":"masked","inputSchema":{}}]}`
+	if string(d.Content) != want || d.Verdict != pipeline.VerdictRedact || d.RuleID != ruleHiddenTools || len(d.Detections) != 0 {
+		t.Errorf("%v with %d detections, content\n%s\nwant\n%s", d, len(d.Detections), d.Content, want)
+	}
+	if d := handle(want); d.Verdict != pipeline.VerdictAllow {
+		t.Errorf("nothing to hide, but %v", d)
 	}
 }
 
