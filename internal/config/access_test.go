@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf16"
 )
 
 // fakeAgentKey has the form of a real key and is obviously fake.
@@ -89,6 +91,8 @@ func TestAgentAndAccessProblems(t *testing.T) {
 		swap("tools: ['*']", "tools: ['a b']"):                                  "access.rules[0].tools[0]: must be a name, a prefix",
 		swap("tools: ['*']", `tools: ["a\x01"]`):                                "access.rules[0].tools[0]: must be a name, a prefix",
 		swap("tools: ['*']", `tools: ["a\u200b"]`):                              "access.rules[0].tools[0]: must be a name, a prefix",
+		swap("tools: ['*']", `tools: [ok, "delete_repo\ufe0f"]`):                "access.rules[0].tools[1]: must be a name, a prefix",
+		swap("tools: ['*']", `tools: ["delete\u3164*"]`):                        `access.rules[0].tools[0]: must be a name, a prefix with one "*" at the end, or "*"; names have no spaces, control or invisible characters`,
 		swap("tools: ['*']", `tools: ["\u00a0a"]`):                              "access.rules[0].tools[0]: must be a name, a prefix",
 		swap("agents: ['*']", "agents: ['*x']"):                                 "access.rules[0].agents[0]: must be a name, a prefix",
 		swap("servers: ['*']", "servers: ['Fs']"):                               "access.rules[0].servers[0]: must be a name, a prefix",
@@ -141,6 +145,62 @@ func TestPartOfAgentKeyIsFound(t *testing.T) {
 	}
 }
 
+// TestAgentKeyInRawFile: a key is found where the decoded document does not show
+// it, and beside every other kind of problem. The error names the lines.
+func TestAgentKeyInRawFile(t *testing.T) {
+	k := fakeAgentKey
+	first := strings.Count(minimal, "\n") + 1
+	utf16le := func(s string) string {
+		b := []byte{0xff, 0xfe}
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = append(b, byte(u), byte(u>>8))
+		}
+		return string(b)
+	}
+	at := func(lines ...int) string {
+		return "(root): line " + strings.Trim(strings.ReplaceAll(fmt.Sprint(lines), " ", ", "), "[]") + ": holds an agent key"
+	}
+	for _, c := range []struct{ name, content, want string }{
+		{"comment", minimal + "# old key: " + k + "\n", at(first)},
+		{"first line", "# " + k + "\n" + minimal, at(1)},
+		{"no line break at the end", minimal + "#" + k, at(first)},
+		{"comment after a value", minimal + "agents:\n  - name: a # " + k + "\n    key_sha256: [" + quoted(hashOf("x")) + "]\n", at(first + 1)},
+		{"output of key generate", minimal + "# key:        " + k + "\n# key_sha256: " + hashOf(k) + "\n", at(first)},
+		{"CRLF", strings.ReplaceAll(minimal+"# "+k+"\n", "\n", "\r\n"), at(first)},
+		{"cut off", minimal + "# " + k[:20] + "\n", at(first)},
+		{"inside a word", minimal + "# key_" + k + "_old\n", at(first)},
+		{"tag", minimal + "agents: !" + k + " []\n", at(first)},
+		{"tag directive", "%TAG ! " + k + "\n---\n" + minimal, at(1)},
+		{"anchor", minimal + "agents: &" + k + " []\n", at(first)},
+		{"two lines", minimal + "# " + k + "\n#\n# " + k + " " + k + "\n", at(first, first+2)},
+		{"value", minimal + "agents: [ { name: " + k + ", key_sha256: [" + quoted(hashOf("x")) + "] } ]\n", at(first)},
+		{"syntax error", minimal + "agents: [ # " + k + "\n", at(first)},
+		{"second document", minimal + "---\n# " + k + "\na: b\n", at(first + 1)},
+		{"only a comment", "# " + k + "\n", at(1)},
+		{"other problem", minimal + "mode: x # " + k + "\n", "mode: must be one of"},
+		{"UTF-16", utf16le(minimal + "# " + k + "\n"), at(first)},
+	} {
+		_, err := testLoader(nil).parse("gateway.yaml", []byte(c.content))
+		if err == nil {
+			t.Errorf("%s: the file is valid", c.name)
+			continue
+		}
+		msg := mustValidationError(t, err).Error()
+		if !strings.Contains(msg, c.want) || !strings.Contains(msg, "holds an agent key") || strings.Contains(msg, k[:20]) {
+			t.Errorf("%s: want %q, got\n%s", c.name, c.want, msg)
+		}
+	}
+
+	// With escapes, only the decoded value has the key.
+	_, err := testLoader(nil).parse("gateway.yaml", []byte(minimal+`listen: "\x61`+k[1:]+`"`+"\n"))
+	if msg := mustValidationError(t, err).Error(); !strings.Contains(msg, "listen: holds an agent key") || strings.Contains(msg, k[1:20]) {
+		t.Errorf("escaped key: %s", msg)
+	}
+
+	// The prefix alone, as in documentation, is no key.
+	checkLoad(t, minimal+"# keys start with agk_ and are never written here: agk_...\n", "", "")
+}
+
 func TestKeyHashNeverPrinted(t *testing.T) {
 	hash := hashOf("one")
 	cfg := checkLoad(t, withAgents(""), "", "")
@@ -177,6 +237,41 @@ func TestKeyHashNeverPrinted(t *testing.T) {
 	for _, bad := range []string{`1`, `null`, `"` + fakeSecret + `"`} {
 		if err := json.Unmarshal([]byte(bad), &unset); err == nil || strings.Contains(err.Error(), fakeSecret) {
 			t.Errorf("Unmarshal(%s) = %v", bad, err)
+		}
+	}
+}
+
+// TestInvisibleCharactersAreInvalid goes through Default_Ignorable_Code_Point as
+// DerivedCoreProperties.txt lists it, and more characters that show nothing.
+func TestInvisibleCharactersAreInvalid(t *testing.T) {
+	printable := 0
+	for _, r := range [][2]rune{
+		{0x00ad, 0x00ad}, {0x034f, 0x034f}, {0x061c, 0x061c}, {0x115f, 0x1160}, {0x17b4, 0x17b5}, {0x180b, 0x180f},
+		{0x200b, 0x200f}, {0x202a, 0x202e}, {0x2060, 0x206f}, {0x3164, 0x3164}, {0xfe00, 0xfe0f}, {0xfeff, 0xfeff},
+		{0xffa0, 0xffa0}, {0xfff0, 0xfff8}, {0x1bca0, 0x1bca3}, {0x1d173, 0x1d17a}, {0xe0000, 0xe0fff},
+		// Not in the property.
+		{0x2800, 0x2800}, {0x13441, 0x13442}, {0x16fe4, 0x16fe4}, {0x1d159, 0x1d159},
+	} {
+		for c := r[0]; c <= r[1]; c++ {
+			if unicode.IsPrint(c) {
+				printable++
+			}
+			s := string(c)
+			for _, name := range []string{s, "delete_repo" + s, "delete" + s + "_repo", s + "delete_repo"} {
+				if ValidToolName(name) || ValidPattern(name) || ValidPattern(name+"*") {
+					t.Errorf("U+%04X is accepted in %+q", c, name)
+				}
+			}
+		}
+	}
+	// unicode.IsPrint alone accepts 267 of the property, and the five others.
+	if printable != 267+5 {
+		t.Errorf("%d characters are printable for unicode.IsPrint, want 272", printable)
+	}
+	// Visible marks, letters and symbols stay valid.
+	for _, name := range []string{"Größe", "cafe\u0301", "\u0928\u093f", "\u2801", "\u1100\u1161", "\U00013440a", "\U0001f600"} {
+		if !ValidToolName(name) {
+			t.Errorf("%+q is refused", name)
 		}
 	}
 }

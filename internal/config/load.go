@@ -66,18 +66,21 @@ func (l loader) readFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// parse validates data in passes: YAML syntax, then the JSON Schema and the
-// placement of ${...} references, then strict decoding, defaults, secret
-// expansion and the cross-field checks.
+// parse validates data in passes: agent keys in the raw text and YAML syntax,
+// then the JSON Schema and the placement of ${...} references, then strict
+// decoding, defaults, secret expansion and the cross-field checks.
 func (l loader) parse(file string, data []byte) (*Config, error) {
+	var errs errorList
+	findAgentKeys(data, &errs)
 	doc, err := decodeYAML(data)
 	if err != nil {
-		return nil, &ValidationError{File: file, Problems: []FieldError{{Reason: err.Error()}}}
+		errs.add(nil, err.Error())
+		return nil, errs.asError(file)
 	}
 
-	var errs errorList
+	before := len(errs)
 	tree := errs.toJSONValue(doc, nil)
-	if len(errs) == 0 {
+	if len(errs) == before {
 		errs.addAll(validateSchema(tree))
 		checkStrings(tree, nil, &errs)
 	}

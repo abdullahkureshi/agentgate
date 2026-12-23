@@ -3,6 +3,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -74,8 +75,25 @@ func ValidPattern(p string) bool {
 // valid UTF-8, and without spaces, "*", control and other invisible characters.
 func ValidToolName(name string) bool {
 	return name != "" && utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool {
-		return r == ' ' || r == '*' || !unicode.IsPrint(r)
+		return r == ' ' || r == '*' || !unicode.IsPrint(r) || unicode.In(r, invisible...)
 	})
+}
+
+// invisible holds the characters that unicode.IsPrint accepts, because they are
+// letters, marks or symbols, but that show nothing. The first two tables and
+// the characters that IsPrint refuses cover all of the Unicode property
+// Default_Ignorable_Code_Point.
+var invisible = []*unicode.RangeTable{
+	unicode.Other_Default_Ignorable_Code_Point,
+	unicode.Variation_Selector,
+	{
+		R16: []unicode.Range16{{Lo: 0x2800, Hi: 0x2800, Stride: 1}}, // blank Braille pattern
+		R32: []unicode.Range32{
+			{Lo: 0x13441, Hi: 0x13442, Stride: 1}, // blank Egyptian hieroglyphs
+			{Lo: 0x16fe4, Hi: 0x16fe4, Stride: 1}, // Khitan filler
+			{Lo: 0x1d159, Hi: 0x1d159, Stride: 1}, // musical null notehead
+		},
+	},
 }
 
 // The patterns of $defs/accessRule in the schema.
@@ -83,7 +101,7 @@ const (
 	agentPattern  = `^([A-Za-z0-9][A-Za-z0-9._-]{0,127})?\*?$`
 	serverPattern = `^([a-z0-9][a-z0-9_-]{0,62})?\*?$`
 	toolPattern   = `^[^\s*]*\*?$`
-	patternRule   = `must be a name, a prefix with one "*" at the end, or "*"; names have no spaces or control characters`
+	patternRule   = `must be a name, a prefix with one "*" at the end, or "*"; names have no spaces, control or invisible characters`
 )
 
 // keyHashPattern is the pattern of agents[].key_sha256 in the schema.
@@ -100,6 +118,23 @@ const inlineAgentKey = "holds an agent key; the file takes only the hash of a ke
 var agentKeyPattern = regexp.MustCompile(AgentKeyPrefix + `[a-z2-7]{16}`)
 
 func holdsAgentKey(s string) bool { return agentKeyPattern.MatchString(s) }
+
+// findAgentKeys reports the lines of the file that have an agent key, also in
+// comments and tags, which are not part of the decoded document. checkStrings
+// is still needed: it finds a key that is written with escapes.
+func findAgentKeys(data []byte, errs *errorList) {
+	// YAML can be UTF-16. Without the zero bytes, its ASCII text reads as UTF-8.
+	data = bytes.ReplaceAll(data, []byte{0}, nil)
+	var lines []string
+	for i, line := range bytes.Split(data, []byte{'\n'}) {
+		if agentKeyPattern.Match(line) {
+			lines = append(lines, strconv.Itoa(i+1))
+		}
+	}
+	if len(lines) > 0 {
+		errs.add(nil, "line "+strings.Join(lines, ", ")+": "+inlineAgentKey)
+	}
+}
 
 // KeyHash is the SHA-256 hash of an agent key. Like Secret, it prints, logs and
 // marshals only as "[REDACTED]".

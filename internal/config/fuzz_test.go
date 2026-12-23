@@ -30,6 +30,8 @@ func FuzzLoad(f *testing.F) {
 		withAgents(rule("id: r, agents: ['claude*'], servers: ['*'], tools: ['get_*', Größe], action: deny")),
 		minimal + "agents: [ { name: a, key_sha256: [" + fakeAgentKey + "] } ]\n",
 		minimal + "agents: { " + fakeAgentKey + ": *" + fakeAgentKey + " }\n",
+		minimal + "# " + fakeAgentKey + "\n",
+		minimal + "agents: !" + fakeAgentKey + " []\n",
 		minimal + "---\n" + minimal,
 		"\uFEFF" + minimal,
 		"",
@@ -72,6 +74,9 @@ func FuzzLoad(f *testing.F) {
 				t.Fatalf("error contains an environment value:\n%v", err)
 			}
 			return
+		}
+		if holdsAgentKey(string(data)) {
+			t.Fatal("valid config from a file with an agent key")
 		}
 		if cfg.Mode != ModeEnforce && cfg.Mode != ModeShadow {
 			t.Fatalf("mode = %q", cfg.Mode)
