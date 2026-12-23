@@ -191,6 +191,8 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 
 ## 2026-12-21 | T-03 | `audit.sinks` must include `stdout`
 
+> Superseded in part on 2026-12-24 by "Audit sinks and their failures" (T-07): `file` is a second primary sink, and one of the two is required.
+
 - **Decision:** a cross-field check rejects an `audit.sinks` list without `stdout`. T-07 extends the check when it adds the file sink as a second primary sink.
 - **Reason:** `otlp` and `syslog` are export sinks (ADR-003), and the pipeline refuses to start without a `PrimaryRecorder` (ADR-004). The configuration check gives the same result earlier, with the field path.
 - **Alternatives:** add `stdout` silently (the file would not say what the gateway does); leave it to the pipeline (an error without a field path).
@@ -343,3 +345,27 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **The filter asks without a call.** The evaluator gets the identity, the server and the tool, but there are no arguments. An evaluator must not deny such a question because arguments are missing. T-09 adds the arguments and a field in `Input` that marks the question.
 - **Reason:** the MCP message model already decodes and rewrites lists, so the filter is small, and an agent that does not see a tool does not plan with it. It is not the control: stage 3 checks every call.
 - **Alternatives:** wait for T-16, which also hides tools (agents would run into denials until then).
+
+## 2026-12-24 | T-07 | Audit event and hash chain
+
+- **Decision:** `hash` is the last member of the line and covers the exact bytes of the line without that member. The verifier never encodes JSON again. A chain starts with a value made from its random `chain_id`, and there is one chain per process start and primary sink. The chain has no key. [audit.md](audit.md) describes the format.
+- **Decision:** the event leaves out what could hold payload text: the span of a detection (its pointer names members of the arguments), the error text of a detector and everything the MCP server wrote. Shadow mode and fail-open add `evaluated` with decision, rule and reason.
+- **Decision:** `audit.log_payloads: true` is refused. `false` stays valid.
+- **Reason:** hashing re-encoded JSON makes the result depend on the encoder. A key on the same machine protects little, because whoever can change the log can usually read the key. Payloads need redaction, size limits and a retention rule first; a setting that is accepted without effect would mislead.
+- **Known limit:** an unkeyed chain does not show a full rewrite, a missing end or a missing chain. `audit verify` prints the count and the last hash of each chain for a comparison with a copy stored elsewhere, and `--expect-last` checks one hash.
+- **Alternatives:** HMAC or signed checkpoints (need key management; can be added later); the pod name in `chain_id` (not unique, and puts host names in the log).
+
+## 2026-12-24 | T-07 | Audit sinks and their failures
+
+- **Decision:** `stdout` and `file` are primary sinks, and the configuration needs at least one. A failed write makes `Ready` fail until a write succeeds. The pipeline records denied calls too, so their events are the attempts that find out whether the sink works again. The next event carries `events_lost`.
+- **Decision:** the file sink refuses symbolic links, files that are not regular, and on Unix files that the group or others can write. It does not create directories, rotate or sync each event.
+- **Decision:** the stdout sink takes its writer from the caller. On the stdio transport the standard output carries MCP messages, so T-05 must refuse a `stdout` sink there or send it elsewhere.
+- **Reason:** a log that others can redirect or write proves nothing. One sync per event costs more than the 0.5 ms budget of stage 7 on most disks.
+- **Alternatives:** a health check with its own test writes (adds lines that are not calls); sync in groups (delays each call; can be added as a setting).
+
+## 2026-12-24 | T-07 | `audit verify` treats doubt as broken
+
+- **Decision:** an incomplete line, an empty line and a file without events exit 2, like a change. The verifier goes on after a problem and reports the later ones, but the result stays "broken".
+- **Reason:** a write that was cut off by a full disk looks the same as a line that someone cut. An emptied log must not pass as intact.
+- **Consequence:** after a crash in the middle of a write the file stays "broken" at that line. Start a new file and keep the old one with the report.
+- **Alternatives:** exit 0 with a warning (easy to miss in a script).
