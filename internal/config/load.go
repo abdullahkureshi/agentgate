@@ -79,7 +79,7 @@ func (l loader) parse(file string, data []byte) (*Config, error) {
 	tree := errs.toJSONValue(doc, nil)
 	if len(errs) == 0 {
 		errs.addAll(validateSchema(tree))
-		checkEnvReferences(tree, nil, &errs)
+		checkStrings(tree, nil, &errs)
 	}
 	if len(errs) > 0 {
 		return nil, errs.asError(file)

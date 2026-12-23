@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/abdullahkureshi/agentgate/main/schemas/gateway.schema.json",
   "title": "AgentGate gateway configuration (gateway.yaml)",
-  "description": "Structure of gateway.yaml. Cross-field rules (unique upstream names, url or command per transport, a primary audit sink, no credentials in URLs, fail_open expiry, timeouts) are checked by the gateway after this schema; see docs/configuration.md.",
+  "description": "Structure of gateway.yaml. Cross-field rules (unique names, rules that match nothing, url or command per transport, a primary audit sink, no credentials in URLs, fail_open expiry, timeouts) are checked by the gateway after this schema; see docs/configuration.md.",
   "type": "object",
   "additionalProperties": false,
   "required": ["upstreams"],
@@ -27,6 +27,12 @@
       "minItems": 1,
       "items": { "$ref": "#/$defs/upstream" }
     },
+    "agents": {
+      "description": "Agents that may use the gateway. Without agents, every call is denied.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/agent" }
+    },
+    "access": { "$ref": "#/$defs/access" },
     "policy": { "$ref": "#/$defs/policy" },
     "detectors": { "$ref": "#/$defs/detectors" },
     "limits": { "$ref": "#/$defs/limits" },
@@ -71,6 +77,76 @@
           "description": "Bearer token sent to the upstream (transport http only). Secret field.",
           "$ref": "#/$defs/secretRef"
         }
+      }
+    },
+    "agentName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "key_sha256"],
+      "properties": {
+        "name": { "$ref": "#/$defs/agentName" },
+        "groups": {
+          "description": "Groups for policy decisions.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/agentName" }
+        },
+        "key_sha256": {
+          "description": "SHA-256 hashes of the keys of this agent, as printed by agentgate key generate. Several hashes allow key rotation. Never write a key here, and never hash a password.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "access": {
+      "description": "Which agent may call which tool. A deny rule always wins over an allow rule; the order does not matter.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "description": "What happens to a tool that no rule names. Default deny.",
+          "enum": ["deny", "allow"]
+        },
+        "rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/accessRule" }
+        }
+      }
+    },
+    "accessRule": {
+      "description": "agents, servers and tools hold exact names, a prefix with * at the end, or * for all.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "agents", "servers", "tools", "action"],
+      "properties": {
+        "id": {
+          "description": "Unique. Shown to the agent when the rule denies a call.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        },
+        "agents": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^([A-Za-z0-9][A-Za-z0-9._-]{0,127})?\\*?$", "minLength": 1 }
+        },
+        "servers": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^([a-z0-9][a-z0-9_-]{0,62})?\\*?$", "minLength": 1 }
+        },
+        "tools": {
+          "description": "Tool names as the MCP server reports them, case-sensitive.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^[^\\s*]*\\*?$", "minLength": 1 }
+        },
+        "action": { "enum": ["allow", "deny"] }
       }
     },
     "policy": {

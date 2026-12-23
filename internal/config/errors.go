@@ -90,8 +90,8 @@ var (
 // In a flow mapping, a missing space makes the value part of the key:
 // {token:abc} has the key "token:abc". A key with such characters is
 // therefore not shown. The characters allowed are those of the names in
-// limits.per_tool.
-func showKey(key string) bool { return showableKey.MatchString(key) }
+// limits.per_tool. An agent key has only such characters, so it is checked too.
+func showKey(key string) bool { return showableKey.MatchString(key) && !holdsAgentKey(key) }
 
 // formatPath turns path segments into "upstreams[1].url". Numeric segments
 // become indexes; keys that are not plain identifiers are quoted, and keys
@@ -106,15 +106,15 @@ func formatPath(path []string) string {
 		switch {
 		case isIndex(seg) && !isLimitName(path, i):
 			b.WriteString("[" + seg + "]")
+		case !showKey(seg):
+			b.WriteString("[name not shown]")
 		case plainKey.MatchString(seg):
 			if b.Len() > 0 {
 				b.WriteByte('.')
 			}
 			b.WriteString(seg)
-		case showKey(seg):
-			b.WriteString("[" + strconv.Quote(seg) + "]")
 		default:
-			b.WriteString("[name not shown]")
+			b.WriteString("[" + strconv.Quote(seg) + "]")
 		}
 	}
 	return b.String()
