@@ -349,23 +349,39 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 ## 2026-12-24 | T-07 | Audit event and hash chain
 
 - **Decision:** `hash` is the last member of the line and covers the exact bytes of the line without that member. The verifier never encodes JSON again. A chain starts with a value made from its random `chain_id`, and there is one chain per process start and primary sink. The chain has no key. [audit.md](audit.md) describes the format.
-- **Decision:** the event leaves out what could hold payload text: the span of a detection (its pointer names members of the arguments), the error text of a detector and everything the MCP server wrote. Shadow mode and fail-open add `evaluated` with decision, rule and reason.
+- **Decision:** the event leaves out what could hold payload text: the span of a detection (its pointer names members of the arguments), the error text of a detector and everything the MCP server wrote. Shadow mode and fail-open add `evaluated` with decision, rule and reason, also when both decisions are a deny but have different rules (a would-be deny that was forwarded and failed).
 - **Decision:** `audit.log_payloads: true` is refused. `false` stays valid.
 - **Reason:** hashing re-encoded JSON makes the result depend on the encoder. A key on the same machine protects little, because whoever can change the log can usually read the key. Payloads need redaction, size limits and a retention rule first; a setting that is accepted without effect would mislead.
-- **Known limit:** an unkeyed chain does not show a full rewrite, a missing end or a missing chain. `audit verify` prints the count and the last hash of each chain for a comparison with a copy stored elsewhere, and `--expect-last` checks one hash.
+- **Known limit:** an unkeyed chain does not show a rewrite up to its end, a missing end or a missing chain. This holds for every chain in a file. `audit verify` prints the count and the last hash of each chain for a comparison with a copy stored elsewhere, and `--expect-last` checks one hash.
 - **Alternatives:** HMAC or signed checkpoints (need key management; can be added later); the pod name in `chain_id` (not unique, and puts host names in the log).
 
 ## 2026-12-24 | T-07 | Audit sinks and their failures
 
 - **Decision:** `stdout` and `file` are primary sinks, and the configuration needs at least one. A failed write makes `Ready` fail until a write succeeds. The pipeline records denied calls too, so their events are the attempts that find out whether the sink works again. The next event carries `events_lost`.
-- **Decision:** the file sink refuses symbolic links, files that are not regular, and on Unix files that the group or others can write. It does not create directories, rotate or sync each event.
+- **Decision:** the file sink refuses symbolic links, files that are not regular, and on Unix files that the group or others can write. The owner is not checked. It does not create directories, rotate or sync each event.
 - **Decision:** the stdout sink takes its writer from the caller. On the stdio transport the standard output carries MCP messages, so T-05 must refuse a `stdout` sink there or send it elsewhere.
 - **Reason:** a log that others can redirect or write proves nothing. One sync per event costs more than the 0.5 ms budget of stage 7 on most disks.
-- **Alternatives:** a health check with its own test writes (adds lines that are not calls); sync in groups (delays each call; can be added as a setting).
+- **Alternatives:** a health check with repeated test writes (adds lines that are not calls; one at the start is enough, see below); sync in groups (delays each call; can be added as a setting).
 
-## 2026-12-24 | T-07 | `audit verify` treats doubt as broken
+## 2026-12-24 | T-07 | A chain begins with a start event
 
-- **Decision:** an incomplete line, an empty line and a file without events exit 2, like a change. The verifier goes on after a problem and reports the later ones, but the result stays "broken".
-- **Reason:** a write that was cut off by a full disk looks the same as a line that someone cut. An emptied log must not pass as intact.
-- **Consequence:** after a crash in the middle of a write the file stays "broken" at that line. Start a new file and keep the old one with the report.
-- **Alternatives:** exit 0 with a warning (easy to miss in a script).
+- **Decision:** `NewStdout` and `OpenFile` write a `chain_start` event (`seq` 1, mode, gateway version) within 2 seconds and return its error. Without this event there is no recorder, and a pipeline cannot be built without a primary recorder.
+- **Reason:** `Ready` only knows the result of the last write. With a sink that was broken from the start, every call that arrived before the first write failed was forwarded without an event.
+- **Known limit:** when a sink breaks later, the calls in flight at that moment can have been forwarded without an event. They are denied, and the pipeline's error log names each one with `forwarded=true`.
+- **Alternatives:** write an event before each forward as well (closes the limit, but doubles the writes and the latency of stage 7); a test write in the first `Ready` (the gateway would start with a broken sink).
+
+## 2026-12-24 | T-07 | One process per audit file, and no moving it
+
+- **Decision:** the file sink takes an exclusive lock without waiting and does not start when it is taken: `flock` on Unix, a share mode that lets others only read on Windows. On systems with neither, the file sink does not start. Reading is always possible.
+- **Decision:** on Unix, `Ready` and every write compare the path with the open file. While they differ, calls are denied and nothing is written. The same file can be moved back; the gateway never opens another one by itself.
+- **Reason:** a write of one process that is cut off, followed by a write of another one, damages an event that was already reported as written. A log that was renamed and later deleted takes the events with it, and no one would notice.
+- **Consequence:** the gateway must be stopped to rotate the file. `copytruncate` is not supported: on Unix it is not noticed, and the emptied file fails `audit verify`.
+- **Follow-up:** open a new file with a new chain on a signal, so that rotation needs no restart. `/readyz` (T-05) must not depend on `Ready` of the audit log alone: only the event of a denied call shows that the log works again, so a replica without traffic would stay not ready.
+- **Alternatives:** several processes on one file (needs a lock around each write and a look at the end of the file); a lock file next to the log (stays behind after a crash); `LockFileEx` on Windows (blocks readers too); go on writing to the moved file (its events can be compressed or deleted at any time).
+
+## 2026-12-24 | T-07 | `audit verify` tells cut-off writes from other problems
+
+- **Decision:** a line that is only the start of the next event of its chain is `INCOMPLETE`. When this is the only finding, the exit code is 3. Everything else, an empty line and a file without an intact event included, is `BROKEN` with exit code 2. The verifier goes on after a problem and reports the later ones.
+- **Reason:** with one code for both, one full disk or crash would make every later check of that file exit 2, and nobody would notice real tampering in it. The distinction gives an attacker nothing: a line that is cut inside a chain leaves a gap and is `BROKEN`, and whoever can cut the last event of a chain can also remove it completely, which an unkeyed chain does not show at all.
+- **Consequence:** the content of an incomplete line is never trusted, and events at the end of that chain can be missing. [audit.md](audit.md#incomplete-lines) says what to check.
+- **Alternatives:** exit 0 with a warning (easy to miss in a script); exit 2 for both (see above).

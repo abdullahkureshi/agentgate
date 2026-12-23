@@ -19,21 +19,45 @@ audit:
 `stdout` and `file` are **primary** sinks and at least one is required. With both, each one gets every event and has its own chain.
 
 - **A sink that fails stops the calls.** A call whose event cannot be written gets a deny. After that the sink counts as not ready, and calls are denied before they reach an MCP server, also in shadow mode and under fail-open. The denied calls are still recorded, so the gateway works again as soon as one write succeeds. The first event after a failure has `events_lost`, the number of events that are missing. The gateway's log says when the sink fails and when it works again.
-- **What a write failure cannot undo.** If a write fails after the call was forwarded, the agent gets no result, but the MCP server did the work. A sink that is broken from the start is found by the first write, so this can happen to the first call.
+- **A sink must work before the first call.** The gateway writes a `chain_start` event to each sink when it opens it. If that fails or takes longer than 2 seconds, the sink does not open and the gateway must not start.
+- **What a write failure cannot undo.** If a write fails after the call was forwarded, the agent gets no result, but the MCP server did the work. When a sink breaks while the gateway runs, this can happen to **every call that is in flight at that moment**, not only to one. These calls have no audit event. The gateway's own log has a line for each, with the trace ID: `recorder failed, call denied` and `forwarded: true`. Keep that log too.
 - **An event can say more than the agent got.** If a write takes longer than 2 seconds, or a second recorder fails, the agent gets a deny although the event may say `allow`.
+- **An event does not say whether a denied call reached the MCP server.** A call that was cancelled, or whose result was denied, can look like one that was denied before. `latency_ms.upstream` above 0 shows that it was forwarded; 0 does not prove the opposite.
 - **Durability.** Each event is handed to the operating system in one write. It survives a crash of the gateway. It is not synced to the disk one by one, so a crash of the machine can lose the last events.
 
 ### The file
 
 - Opened for appending only and created with mode `0600`. The directory must exist.
-- Refused: a symbolic link, anything that is not a regular file, and on Unix a file that the group or others can write. A symbolic link in the path of the directory is followed, so protect the directory too. On Windows, access rights are not checked; set them on the directory.
-- Every start of the gateway appends a new chain. If the last line was cut off by a crash, the gateway ends that line first. `audit verify` then reports it.
-- **Do not rotate, rename or delete the file while the gateway runs.** It keeps writing to the file that it opened, also when that file no longer has a name. Stop the gateway, move the file, start it again. The gateway does not delete old events.
-- Several processes can append to one file on a local disk. Do not do this on a network file system.
+- Refused: a symbolic link, anything that is not a regular file, and on Unix a file that the group or others can write. A symbolic link in the path of the directory is followed, so protect the directory too. The owner of an existing file is not checked: a gateway that runs as root accepts a file of another user, who can then change it. On Windows, access rights are not checked; set them on the directory.
+- Every start of the gateway appends a new chain. If the last line was cut off by a crash, the gateway ends that line first. `audit verify` then reports it as incomplete.
+- **One gateway process per file.** The gateway locks the file and does not start when another process has it (`in use by another process`). Give each replica its own file. The lock ends with the process, also after a crash. Other programs can read the file while the gateway runs, `audit verify` included.
+  - On Unix the lock is `flock`. It stops other gateways, not other programs that write to the file. Use a local disk: on a network file system the lock may not work between machines.
+  - On Windows nobody else can open the file for writing. A program that already has it open for writing prevents the start.
+  - On a system with neither (AIX, Solaris), the file sink does not start.
+- **A file that is moved away stops the calls.** On Unix, the gateway checks before each call is forwarded and before each write that the path still names the file it opened. While the file is renamed, deleted or replaced, calls are denied and nothing is written, and the gateway's log says `audit log failed` with the path. Move the same file back or restart the gateway. After the file is back, one more call is denied: its event shows that the log works. Calls that are in flight when the file goes away have no event, as with any failure. Windows does not let anyone rename, delete or empty the open file.
+
+### Rotate the file
+
+The gateway does not rotate the file, does not delete old events, and does not open a new file while it runs. To rotate:
+
+1. Stop the gateway.
+2. Move the file, and store the output of `agentgate audit verify` for it (see [below](#what-the-chain-proves-and-what-it-does-not)).
+3. Start the gateway. It creates a new file with a new chain, so each file can be verified alone.
+
+Do not use a tool that moves the file first and restarts the gateway later: in between, all calls are denied.
+
+**`copytruncate` is not supported.** It copies the file and then empties it under the running gateway. Events written between the two steps are lost, and the gateway goes on with its chain in the emptied file. That file then does not begin with the start of the chain, so `audit verify` says `BROKEN` (`starts with seq ...`). The gateway does not notice this on Unix. On Windows, emptying the file is refused.
 
 ### Standard output
 
-When the gateway talks to an agent over stdio, its standard output carries MCP messages. Use the `file` sink there. The gateway's own log must not go to standard output when `stdout` is a sink, because `audit verify` reports every line that is not an event.
+When the gateway talks to an agent over stdio, its standard output carries MCP messages. Use the `file` sink there. The gateway's own log must not go to standard output when `stdout` is a sink, because `audit verify` reports every line that is not an event. For the same reason, do not send the output of several gateways to one file.
+
+Container runtimes rotate standard output. The second part of such a log begins in the middle of a chain and is `BROKEN` when it is verified alone. Join all parts in their order first, and make sure that the lines are the raw output: some runtimes put a time stamp in front of each line.
+
+```bash
+cat audit.log.2 audit.log.1 audit.log > joined.log
+agentgate audit verify joined.log
+```
 
 ## Event
 
@@ -67,13 +91,31 @@ One event is one line of ASCII: a JSON object and a line feed. Every other chara
 }
 ```
 
+The first event of every chain is not a call. It says that a gateway started and that the sink worked:
+
+```json
+{
+  "chain_id": "c-5f0c1b7e9a3d4c2e8b6f7a1d0e9c8b7a",
+  "seq": 1,
+  "time": "2026-12-24T09:12:01.007Z",
+  "event": "chain_start",
+  "mode": "enforce",
+  "gateway_version": "v0.1.0",
+  "prev_hash": "sha256:5d02...",
+  "hash": "sha256:c37e..."
+}
+```
+
+It has only these members. The first call has `seq` 2.
+
 | Member | Meaning |
 | --- | --- |
 | `chain_id` | Random ID of the chain: one per start of the gateway and sink. |
 | `seq` | Number of the event in its chain, from 1. |
 | `events_lost` | Events that could not be written just before this one. Left out when 0. |
 | `time` | When the event was written, UTC. |
-| `event` | `tool_call` for `tools/call`, `mcp_message` for every other method. |
+| `event` | `chain_start` for the first event of a chain, `tool_call` for `tools/call`, `mcp_message` for every other method. |
+| `gateway_version` | Version of the gateway, `unknown` when it was not set. Only in `chain_start`. |
 | `trace_id`, `request_id` | The gateway's trace ID and the JSON-RPC ID from the client. `request_id` is left out for a notification. |
 | `method`, `notification`, `protocol_version` | The MCP message. `notification` is only there when `true`. |
 | `actor` | User, agent and session key. Empty when authentication failed. |
@@ -82,7 +124,7 @@ One event is one line of ASCII: a JSON object and a line feed. Every other chara
 | `outcome` | What happened to the call: `allow`, `deny`, or `upstream_error` when the MCP server failed. An upstream error is not a policy decision. |
 | `decision` | The enforced decision: `allow`, `redact` or `deny`. A call that a person approved has `allow` or `redact`, and `approved_by`. |
 | `rule`, `reason` | Rule of the decision and the text for the agent. Empty for `allow`. |
-| `evaluated` | `decision`, `rule` and `reason` that enforce mode would have had. Only there when shadow mode or fail-open changed the decision. A `would_deny` is `evaluated.decision: deny`. |
+| `evaluated` | `decision`, `rule` and `reason` that enforce mode would have had. Only there when shadow mode or fail-open changed the verdict or the rule. A `would_deny` is `evaluated.decision: deny`, also when the call was forwarded and then failed (`outcome: upstream_error`, or `deny` with the rule `gateway.cancelled`). For a call that failed, a would-be redaction or approval is not kept. |
 | `fail_open` | `true` when the fail-open switch let the call through. |
 | `approved_by` | Who approved the call. |
 | `detections` | At most 32 findings; `detections_omitted` counts the rest, and the most severe actions are kept. `unavailable: true` marks an optional detector that did not run. |
@@ -108,29 +150,52 @@ OK: audit.log: 1207 event(s) in 2 chain(s)
   c-0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d events=7 last=sha256:e4d1...
 ```
 
+The counts include the `chain_start` events.
+
 ```text
 BROKEN: audit.log: 1 problem(s), 1206 intact event(s)
   line 17: the hash does not match the line: the line was changed
 ```
 
+```text
+INCOMPLETE: audit.log: 1 incomplete line(s), 1206 intact event(s) in 2 chain(s)
+  line 1200: incomplete: only the start of an event
+  Do not trust the content of these lines. Events at the end of their chains can be missing: compare the last hashes with a copy.
+  c-5f0c1b7e9a3d4c2e8b6f7a1d0e9c8b7a events=1199 last=sha256:1f3c...
+  c-0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d events=7 last=sha256:e4d1...
+```
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Every line is an intact event and every chain is complete up to its last line. |
-| 2 | A problem was found, the file has no events, or the command was used wrongly. The first 20 problems are printed with their line numbers. |
+| 3 | `INCOMPLETE`: the only finding is one or more lines that hold just the start of an event. |
+| 2 | `BROKEN`: any other problem was found, the file has no intact event, no chain ends with the hash of `--expect-last`, or the command was used wrongly. The first 20 problems are printed with their line numbers. |
 | 1 | The file cannot be read. |
 
 - A removed, added or moved event is reported on the first line after the gap where the chain does not fit.
 - Lines of several chains may be mixed. Line ends may be CRLF. The file is read once and memory use does not grow with its size.
-- A write that was cut off by a full disk or a crash leaves an incomplete line. It is reported like any other problem, because it cannot be told apart from a change. The events around it are still checked: when it is the only problem, the events before and after it in the same chain still fit together.
 - If the gateway is running, the last line can be incomplete for a moment. Run the command again.
+
+### Incomplete lines
+
+A write that was cut off by a full disk or a crash of the gateway leaves the start of an event. A line counts as incomplete only when it has no complete hash and is an unfinished JSON object that begins with a `chain_id` and the `seq` that comes next in that chain (or 1 for a chain that is not in the file yet), as far as the line goes. Everything else, for example zero bytes after a crash of the machine, is `BROKEN`.
+
+The verifier cannot know who cut the line, and **nothing in it can be trusted**. The separate result still gives an attacker nothing:
+
+- A line that is cut in the middle of a chain leaves a gap in `seq`. That is a second finding, so the result is `BROKEN`.
+- A line that is cut at the end of a chain can hide the last events of that chain. An attacker who can do this can also remove these events completely, and the result is then `OK` (see below). The cut makes the attack easier to see, not harder.
+- An incomplete line that somebody adds removes nothing.
+
+So treat exit 3 as "find out why": look for a crash or a full disk at that time, and compare the last hash of that chain with a stored copy.
 
 ## What the chain proves, and what it does not
 
 The chain has **no key**. It shows that a line was edited, removed, added or moved by someone who did not rewrite the rest of the chain. It does **not** show:
 
-- a **full rewrite**: whoever can write the file can compute a new, valid chain;
-- a **missing end**: a log without its last events is still a valid, shorter chain;
-- a **missing chain**: all events of one start of the gateway can be removed.
+- a **rewrite up to the end of a chain**: whoever can write the file can change any event and compute the hashes of all events after it again. Changing the last event, or adding events after it, needs only the new hashes of these;
+- a **missing end**: a chain without its last events is still a valid, shorter chain. This holds for **every** chain in the file, also the older ones, not only for the end of the file;
+- a **missing chain**: all events of one start of the gateway can be removed;
+- another **order of the chains** in the file.
 
 To find these, keep the output of `audit verify` or a copy of the events where the gateway's machine cannot change it, and compare the number of chains, the counts and the last hashes. For a file that is no longer written, `--expect-last` does this for one chain and exits 2 if no chain ends with the hash:
 

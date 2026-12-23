@@ -301,7 +301,7 @@ The spec's SLOs are less than 10 ms p95 and 25 ms p99 added latency **on the rul
 | Step | Budget (p95) | Notes |
 | --- | --- | --- |
 | Transport: read, size check, parse, re-encode | 0.5 ms | Single parse into `json.RawMessage`; payload re-encoded only when redacted |
-| Pipeline overhead | 0.05 ms | Per call: method routing, loop, recover, timing, the primary audit sink's in-memory `Ready` check |
+| Pipeline overhead | 0.05 ms | Per call: method routing, loop, recover, timing, the primary audit sink's `Ready` check (in memory; on Unix the file sink also looks up its path) |
 | 1 Authenticate | 0.3 ms | Static key: hash and constant-time compare. JWT: signature check with cached JWKS |
 | 2 Verify pin | 0.1 ms | Map lookup of a cached hash |
 | 3 Rate limit | 0.05 ms / 0.8 ms | Memory / Redis round trip in the same zone |

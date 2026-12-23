@@ -154,7 +154,7 @@ A limit has at least one of `calls_per_minute` (integer, 1 to 1000000000) and `d
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `sinks` | list of `stdout`, `file`, `otlp`, `syslog` | `[stdout]` | Unique. Cross-field: must include a primary audit sink, `stdout` or `file`. The gateway denies calls that it cannot record there ([ADR-004](adr/ADR-004-interceptor-pipeline.md)); `otlp` and `syslog` only export events. |
-| `file.path` | path | none | File that events are appended to; its directory must exist. Cross-field: required with the sink `file`, not allowed without it; not blank and without control characters. |
+| `file.path` | path | none | File that events are appended to; its directory must exist. One gateway process per file: the start fails when another process has it. Do not move or empty it while the gateway runs ([how to rotate](audit.md#rotate-the-file)). Cross-field: required with the sink `file`, not allowed without it; not blank and without control characters. |
 | `log_payloads` | boolean | `false` | Cross-field: only `false` is accepted. Payloads are never written to the audit log. |
 
 [audit.md](audit.md) describes the events, the rules for the file and `agentgate audit verify`.

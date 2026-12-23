@@ -12,13 +12,16 @@
 // made from the chain ID. docs/audit.md describes every field.
 //
 // The chain has no key. It shows a change by someone who does not rewrite the
-// rest of the chain; it does not show a full rewrite or a missing end. For
-// those, compare the last hash with a copy that is stored elsewhere.
+// rest of the chain; it does not show a rewrite up to the end of the chain or a
+// missing end. For those, compare the last hash with a copy that is stored
+// elsewhere.
 //
 // # Recorders
 //
 // [NewStdout] and [OpenFile] return a [Recorder], a pipeline.PrimaryRecorder.
-// Each one has its own chain, which starts with the process. A failed write
+// Each one has its own chain, which starts with the process and with an event
+// "chain_start", so a sink that does not work gives no recorder. A file has one
+// recorder at a time. A failed write
 // makes Ready fail until a write succeeds. The pipeline also records the calls
 // that it denies because of Ready, so the log recovers by itself.
 //
