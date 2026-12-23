@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 )
@@ -24,6 +25,11 @@ import (
 // Events are written straight to the operating system, one write per event. They
 // survive a crash of the gateway, but are not synced to the disk one by one.
 func OpenFile(path string, opts Options) (*Recorder, error) {
+	return openFile(path, opts, func(f *os.File) io.Writer { return f })
+}
+
+// openFile takes the writer for the open file, so that tests can break it.
+func openFile(path string, opts Options, writer func(*os.File) io.Writer) (*Recorder, error) {
 	r, err := newRecorder("audit.file", opts)
 	if err != nil {
 		return nil, err
@@ -32,7 +38,7 @@ func OpenFile(path string, opts Options) (*Recorder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
-	r.w, r.torn = f, torn
+	r.w, r.torn = writer(f), torn
 	if pathCanChange {
 		r.check = func() error { return checkPath(path, f) }
 	}

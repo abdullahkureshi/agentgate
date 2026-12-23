@@ -4,11 +4,14 @@ package audit
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func openTestFile(t *testing.T, path string) *Recorder {
@@ -105,6 +108,54 @@ func TestOptionsBeforeFile(t *testing.T) {
 	if _, err := os.Lstat(path); err == nil {
 		t.Error("the file was created before the options were checked")
 	}
+}
+
+// TestFileBrokenFromTheStart: a file that does not take the first event, for
+// example on a full disk, gives no recorder. It is closed again, so the next
+// start can use it, and what was cut off does not damage the next chain.
+func TestFileBrokenFromTheStart(t *testing.T) {
+	full := errors.New("no space left on device")
+	path := filepath.Join(t.TempDir(), "audit.log")
+	for i, limit := range []int{0, 100, 0} {
+		r, err := openFile(path, testOptions(), func(f *os.File) io.Writer { return &fullDisk{f, limit, full} })
+		if r != nil || !errors.Is(err, full) {
+			t.Fatalf("start %d: %v, %v", i, r, err)
+		}
+	}
+	r := openTestFile(t, path)
+	record(t, r, "a")
+	wantIncomplete(t, readFile(t, path), 2, 1)
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	block := make(chan struct{})
+	if r, err := openFile(path, testOptions(), func(*os.File) io.Writer { return &fakeSink{block: block} }); r != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a write that hangs: %v, %v", r, err)
+	}
+	close(block)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) { // it is closed in the background
+		r, err := OpenFile(path, testOptions())
+		if err == nil {
+			_ = r.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+}
+
+// fullDisk writes only the first bytes of each event.
+type fullDisk struct {
+	f     *os.File
+	limit int
+	err   error
+}
+
+func (d *fullDisk) Write(p []byte) (int, error) {
+	n, err := d.f.Write(p[:d.limit])
+	return n, errors.Join(err, d.err)
 }
 
 // TestCheckPath: only the open file itself is the log.
