@@ -319,3 +319,24 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
   - **Responses.** A reserved MCP code that arrives without an answer written by the gateway still becomes `-31001`. A missing outcome and an allowed call without a result are -32603 and are reported to the caller as an error, because the audit event may say something else.
 - **Reason:** each case is a bug in the gateway or a server that mixes both eras. The safe answer costs nothing, and none of them occurs with a client and a server that follow MCP.
 - **Alternatives:** trust the transports to avoid these cases (two transports, so two places to get it wrong).
+
+## 2026-12-24 | T-08 | Static agent keys
+
+- **Decision:** `agents[].key_sha256` is a list of SHA-256 hashes without salt. The presented key is hashed and compared with every configured hash with `crypto/subtle`, without stopping at a match. A missing, empty, unknown or over-long key (more than 512 bytes) gets the same decision, `identity.unauthenticated`. `agentgate key generate` makes keys of 256 random bits with the prefix `agk_`. A string of that form anywhere in `gateway.yaml` is an error, and so are a hash that two agents share and the hash of an empty key. Hashes print as `[REDACTED]`.
+- **Contract for the transports (T-05, T-06):** put the key in `pipeline.Credentials.APIKey`, exactly as received. Stage 1 does not trim it and does not read `BearerToken`, so a transport that takes the key from an `Authorization` header must copy it to `APIKey`. A client on stdio should pass its key in an environment variable, never as a command-line argument, which other processes can read.
+- **Reason:** a slow, salted hash protects guessable passwords; it adds nothing to 256 random bits and would cost milliseconds per call. Several hashes allow rotation without an outage.
+- **Known limit:** the gateway cannot see whether a hash was made from a password; the documentation warns about it.
+- **Alternatives:** Argon2 or bcrypt (too slow for the latency budget, a new dependency); keys in environment variables (one variable per agent, and the gateway would hold the keys themselves).
+
+## 2026-12-24 | T-08 | Tool allow and deny list
+
+- **Decision:** `access` has a default (`deny`) and rules with an ID, agents, servers, tools and an action. Patterns are exact names, a prefix with `*` at the end, or `*`. A deny rule always wins. All lists are required. An agent or server entry that matches nothing configured is an error. Tool names are compared exactly, as MCP does. A name that no rule can hold (empty, or with spaces, `*`, control or invisible characters) is denied even when everything else is allowed. `tools/list` is allowed when at least one tool of the server is left for the agent.
+- **Reason:** without an order there is no rule that shadows another one by accident, and without regular expressions there are no patterns that match more than they seem to. A typo in a deny rule would switch it off without notice.
+- **Known limit:** with `default: allow` or an allow rule for `*`, a case variant of a denied tool is allowed. An MCP server that ignores case would run the denied tool. The gateway warns about both settings at startup.
+- **Alternatives:** first match wins (the order becomes part of the policy); deny rules that ignore case (safer with wide allows, but differs from the MCP rule that names are case-sensitive).
+
+## 2026-12-24 | T-08 | Denied tools are removed from `tools/list`
+
+- **Decision:** the stage-6 interceptor `policy.filter` of ADR-004 asks the same evaluator about each tool in the result and removes the denied ones. The other tools and members stay byte-exact. The outcome is `redact` with the rule `tools.hidden`.
+- **Reason:** the MCP message model already decodes and rewrites lists, so the filter is small, and an agent that does not see a tool does not plan with it. It is not the control: stage 3 checks every call.
+- **Alternatives:** wait for T-16, which also hides tools (agents would run into denials until then).

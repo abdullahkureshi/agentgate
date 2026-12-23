@@ -2,7 +2,7 @@
 
 This document describes how AgentGate is built: its components, trust boundaries, the decision sequence every call goes through, the Go packages that implement each part, and how the gateway scales. It is the map for contributors and the first stop for a security reviewer.
 
-> **Status: design, partly implemented.** This is the design baseline for v1.0. AgentGate cannot run as a gateway yet. What exists: configuration loading and `agentgate config validate` (`internal/config`), the JSON-RPC parser and the MCP message model (`internal/proxy/jsonrpc`, `internal/mcp`), the interceptor pipeline (`internal/pipeline`), and in `internal/proxy` the steps from a parsed message to a pipeline call and back. There are no transports, no stages, no audit log and no metrics yet, so everything else here, including the latency figures, is a target and not measured behaviour. The [Package map](#package-map) names the task in the project plan that builds each part. Where the code and this document disagree, the code is wrong or this document is out of date; open an issue either way.
+> **Status: design, partly implemented.** This is the design baseline for v1.0. AgentGate cannot run as a gateway yet. What exists: configuration loading and `agentgate config validate` (`internal/config`), the JSON-RPC parser and the MCP message model (`internal/proxy/jsonrpc`, `internal/mcp`), the interceptor pipeline (`internal/pipeline`), static agent keys (`internal/identity`), the tool allow and deny list (`internal/policy`), and in `internal/proxy` the steps from a parsed message to a pipeline call and back. There are no transports, no other stages, no audit log and no metrics yet, so everything else here, including the latency figures, is a target and not measured behaviour. The [Package map](#package-map) names the task in the project plan that builds each part. Where the code and this document disagree, the code is wrong or this document is out of date; open an issue either way.
 
 Requirements, SLOs and the threat model come from the [specification](SPEC.md). Decisions behind this design are recorded in the [ADRs](adr/README.md) and in [DECISIONS.md](DECISIONS.md).
 
@@ -167,7 +167,7 @@ Every spec stage maps to a named package. Packages marked *new* are not in the s
 
 | Package | Responsibility | Stage | Built by |
 | --- | --- | --- | --- |
-| `cmd/agentgate` | Binary: flags, subcommands (`audit verify`, `pin approve`), calls `internal/gateway` | - | T-00, T-05, T-07, T-16 |
+| `cmd/agentgate` | Binary: flags, subcommands (`config validate`, `key generate`, `audit verify`, `pin approve`), calls `internal/gateway` | - | T-00, T-03, T-05, T-07, T-08, T-16 |
 | `internal/gateway` *(new)* | Composition root: builds stores, detectors, interceptors, recorders and transports from the configuration; owns startup, readiness and shutdown. Keeps `main` thin and testable | - | T-05 |
 | `internal/config` *(new)* | Load `gateway.yaml`, apply defaults, expand `${ENV}` secrets, validate against `schemas/gateway.schema.json`. Named in the task plan (T-03) but not in the spec layout | - | T-03 |
 | `internal/proxy` | Transports: stdio and Streamable HTTP listeners, upstream clients with timeouts and a circuit breaker per upstream, session handling, mapping MCP messages to a `CallContext` and `Outcome` to JSON-RPC responses; implements `pipeline.Forwarder` | Transport, 5 | T-04 (mapping), T-05, T-06 |
@@ -177,7 +177,7 @@ Every spec stage maps to a named package. Packages marked *new* are not in the s
 | `internal/identity` *(new)* | Stage 1: static API keys (SHA-256 hashes, constant-time compare), then OIDC/JWT validation with JWKS cache and mTLS. The spec lists authentication as stage 1 but has no package for it | 1 | T-08, T-20 |
 | `internal/pinning` | Stage 2 and `tools/list` handling: hash name, description and input schema; lock files `pins/<server>.lock.json`; hide and block changed or new tools; definition diffs for the audit event (detection layer 5, with `detect` scanning the description text) | 2, 6 | T-16 |
 | `internal/ratelimit` *(new)* | Token buckets per agent and per tool, daily budget caps; memory store by default, Redis via `internal/state`. Kept out of `policy` so policy stays a pure decision function | 3 | T-12, T-18 |
-| `internal/policy` | Stage 3: `Evaluator` interface; static allow/deny lists and argument rules (path roots with `..` and symlink resolution, regex, JSON Schema); embedded OPA with bundle loading, signature check and hot reload | 3 | T-08, T-09, T-15 |
+| `internal/policy` | Stage 3: `Evaluator` interface; static allow/deny lists and argument rules (path roots with `..` and symlink resolution, regex, JSON Schema); embedded OPA with bundle loading, signature check and hot reload. At stage 6 it removes tools from `tools/list` that the agent may not call | 3, 6 | T-08, T-09, T-15 |
 | `internal/detect` | Stages 3, 4 and 6: normaliser, signature rule packs, secrets, PII client, ML client, behavioural session rules; the argument and result scanner interceptors and the `detect.session` loader. Leaf sub-package `detect/text` (the `Text` type and the normaliser); one sub-package per detector (`detect/signature`, `detect/secrets`, ...), which import only `detect/text` and `pipeline` | 3, 4, 6 | T-10, T-11, T-21, T-24 |
 | `internal/approval` | Stage 5: hold `require_approval` calls; Slack and webhook channels; signed callbacks with replay protection; timeout means deny | 5 | T-19 |
 | `internal/audit` | Stage 7: one OCSF-aligned event per call, SHA-256 hash chain, primary sinks (stdout, file) as a `pipeline.PrimaryRecorder` with a readiness check, buffered export sinks (OTLP logs, syslog CEF, Splunk HEC), `audit verify` | 7 | T-07, T-23 |
@@ -217,7 +217,7 @@ The diagram shows the main import edges. The table below is the complete rule se
 | 2 (stages) | `identity`, `pinning`, `ratelimit`, `policy`, `detect`, `approval`, `audit`, `telemetry` | Layers 0 and 1. Not each other |
 | 3 | `proxy` | `pipeline`, `mcp`, `proxy/jsonrpc`, `config`. Not the stage packages |
 | 4 | `gateway` | Everything in `internal/` |
-| 5 | `cmd/agentgate` | `gateway`, `config`, `audit` and `pinning` for their CLI subcommands |
+| 5 | `cmd/agentgate` | `gateway`, and `config`, `identity`, `audit` and `pinning` for their CLI subcommands |
 
 Rules that follow:
 
