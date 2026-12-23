@@ -2,7 +2,7 @@
 
 This document describes how AgentGate is built: its components, trust boundaries, the decision sequence every call goes through, the Go packages that implement each part, and how the gateway scales. It is the map for contributors and the first stop for a security reviewer.
 
-> **Status: design, not yet implemented.** This is the design baseline for v1.0. Apart from the `agentgate` binary skeleton (`agentgate --version`), nothing described here is built yet: the packages, interfaces, configuration keys, metrics and latency figures are targets, not measured behaviour. The [Package map](#package-map) names the task in the project plan that builds each part. Once code exists, where the code and this document disagree, the code is wrong or this document is out of date; open an issue either way.
+> **Status: design, partly implemented.** This is the design baseline for v1.0. AgentGate cannot run as a gateway yet. What exists: configuration loading and `agentgate config validate` (`internal/config`), the JSON-RPC parser and the MCP message model (`internal/proxy/jsonrpc`, `internal/mcp`), the interceptor pipeline (`internal/pipeline`), and in `internal/proxy` the steps from a parsed message to a pipeline call and back. There are no transports, no stages, no audit log and no metrics yet, so everything else here, including the latency figures, is a target and not measured behaviour. The [Package map](#package-map) names the task in the project plan that builds each part. Where the code and this document disagree, the code is wrong or this document is out of date; open an issue either way.
 
 Requirements, SLOs and the threat model come from the [specification](SPEC.md). Decisions behind this design are recorded in the [ADRs](adr/README.md) and in [DECISIONS.md](DECISIONS.md).
 
@@ -108,7 +108,7 @@ flowchart LR
 
 ## Decision sequence
 
-Every `tools/call` goes through seven stages in the spec's order. Stages 1 to 5 form the **request chain**; stage 6 forms the **response chain**; stage 7 runs once for every call, whatever happened before. The pipeline that runs them, and its exact semantics, are defined in [ADR-004](adr/ADR-004-interceptor-pipeline.md).
+Every `tools/call` request goes through seven stages in the spec's order. Stages 1 to 5 form the **request chain**; stage 6 forms the **response chain**; stage 7 runs once for every call, whatever happened before. The pipeline that runs them, and its exact semantics, are defined in [ADR-004](adr/ADR-004-interceptor-pipeline.md).
 
 ```mermaid
 sequenceDiagram
@@ -170,7 +170,7 @@ Every spec stage maps to a named package. Packages marked *new* are not in the s
 | `cmd/agentgate` | Binary: flags, subcommands (`audit verify`, `pin approve`), calls `internal/gateway` | - | T-00, T-05, T-07, T-16 |
 | `internal/gateway` *(new)* | Composition root: builds stores, detectors, interceptors, recorders and transports from the configuration; owns startup, readiness and shutdown. Keeps `main` thin and testable | - | T-05 |
 | `internal/config` *(new)* | Load `gateway.yaml`, apply defaults, expand `${ENV}` secrets, validate against `schemas/gateway.schema.json`. Named in the task plan (T-03) but not in the spec layout | - | T-03 |
-| `internal/proxy` | Transports: stdio and Streamable HTTP listeners, upstream clients with timeouts and a circuit breaker per upstream, session handling, mapping `Outcome` to JSON-RPC responses; implements `pipeline.Forwarder` | Transport, 5 | T-05, T-06 |
+| `internal/proxy` | Transports: stdio and Streamable HTTP listeners, upstream clients with timeouts and a circuit breaker per upstream, session handling, mapping MCP messages to a `CallContext` and `Outcome` to JSON-RPC responses; implements `pipeline.Forwarder` | Transport, 5 | T-04 (mapping), T-05, T-06 |
 | `internal/proxy/jsonrpc` | JSON-RPC 2.0 types, batch handling, size limit, error codes | Transport | T-02 |
 | `internal/mcp` *(new)* | Typed views of MCP messages (`initialize`, `tools/list`, `tools/call`, results) on top of `jsonrpc`. Named in the task plan (T-02); separate from `proxy` so stage packages can decode MCP payloads without importing transports | Transport | T-02 |
 | `internal/pipeline` *(new)* | `Decision`, `CallContext`, `Interceptor`, `Recorder`, `Pipeline` ([ADR-004](adr/ADR-004-interceptor-pipeline.md)). Separate from `proxy` so stages depend on the decision model, not on transports | Orchestration | T-04 |
@@ -226,15 +226,19 @@ Rules that follow:
 - `internal/proxy` owns transports and JSON-RPC framing and knows nothing about specific stages; it receives a ready `*pipeline.Pipeline`.
 - Stage packages may read their own configuration section types from `internal/config`; `config` never imports a stage package.
 - No package-level mutable state. Dependencies (loggers, clocks, stores, HTTP clients) are passed to constructors. Hot-reloadable state (policy bundles, rule packs, pin files) is swapped atomically inside the owning package.
-- T-04 enforces the leaf rule for `pipeline` and the no-cross-stage rule with `depguard` in `.golangci.yml`, so `make lint` fails on a violation.
+- `depguard` in `.golangci.yml` enforces the leaf rule for `pipeline`, the no-cross-stage rule and the rule that `proxy` imports no stage package, so `make lint` fails on a violation.
 
 ## Data flow by MCP method
 
-The gateway inspects tool traffic. Other MCP methods follow a fixed, conservative path. The pipeline owns this routing ([ADR-004](adr/ADR-004-interceptor-pipeline.md), `Run` step 15), so no stage has to check the method itself.
+The gateway inspects tool traffic. Other MCP methods follow a fixed, conservative path. The pipeline owns this routing ([ADR-004](adr/ADR-004-interceptor-pipeline.md), `Run` step 15, amended by [ADR-005](adr/ADR-005-mcp-protocol-eras.md)), so no stage has to check the method itself.
+
+### Protocol eras
+
+MCP has two eras: **legacy** (2025-06-18, 2025-11-25: `initialize` handshake) and **modern** (2026-07-28: stateless, version in every request). AgentGate speaks both and relays within one era; it does not translate. The transport checks version, era and, on HTTP, that headers and body agree before the pipeline runs. A message whose era is unclear is refused. The gateway learns the era of an MCP server only from an answer of that server; until then it refuses modern requests and asks the client to try again. The rules, the version errors and what does not work are in [ADR-005](adr/ADR-005-mcp-protocol-eras.md).
 
 ### `tools/call`
 
-The full sequence above. Arguments are inspected at stage 4 before they leave the gateway; the result is inspected at stage 6 before the agent sees it. Redactions replace matches with `[REDACTED:<rule-id>]`. Over Streamable HTTP, a result streamed as Server-Sent Events is inspected per JSON-RPC message: each message is buffered whole (within the size limit) and scanned before it is relayed. Progress notifications are relayed after the same scan.
+The full sequence above. The whole `params` object, including `arguments` and `_meta`, is inspected at stage 4 before it leaves the gateway; the result is inspected at stage 6 before the agent sees it. Redactions replace matches with `[REDACTED:<rule-id>]`. Over Streamable HTTP, a result streamed as Server-Sent Events is inspected per JSON-RPC message: each message is buffered whole (within the size limit) and scanned before it is relayed. Until T-06 decides how notifications from the server are scanned, only progress is relayed, without its text. A `tools/call` sent as a notification is denied and recorded, never forwarded.
 
 ### `tools/list`
 
@@ -262,10 +266,13 @@ sequenceDiagram
 
 | Method | Path |
 | --- | --- |
-| `initialize`, `notifications/initialized`, `ping`, `notifications/cancelled` | Stage 1, the pre-forward audit check and stage 7; relayed. The gateway negotiates capabilities and hides any it does not inspect |
+| `initialize` (legacy), `server/discover` (modern) | Stage 1, the pre-forward audit check, relayed, stage 6 (the result can carry `instructions` for the model) and stage 7. The gateway builds the `params` for the server itself and hides capabilities it does not inspect |
+| `notifications/initialized`, `ping` (legacy), `notifications/cancelled` | Stage 1, the pre-forward audit check and stage 7; relayed without any text from the client ([ADR-005](adr/ADR-005-mcp-protocol-eras.md), rule 8) |
 | `resources/*`, `prompts/*`, `completion/*` | Denied by default with a JSON-RPC error until a later task adds inspection for them (open question, see [DECISIONS.md](DECISIONS.md)) |
-| Server-to-client requests (`sampling/createMessage`, `elicitation/create`, `roots/list`) | Denied by default; out of scope for v1 |
+| Server-to-client requests (`sampling/createMessage`, `elicitation/create`, `roots/list`), and `input_required` results, their modern form | Denied by default; out of scope for v1 |
 | Any other or unknown method | Denied after stage 1 with `gateway.method_not_allowed` (fail closed) |
+
+A message that the transport refuses before stage 1 (malformed, unclear era, wrong version) is written to the log, not to the audit trail.
 
 ## State and scaling
 
@@ -279,7 +286,9 @@ The data path is stateless per call: every replica can serve every request, and 
 | Tool-definition hash cache | Memory | Memory per replica, rebuilt from the upstream on a miss | Fetch from upstream; deny if that fails |
 | Policy bundle, rule packs, pin files | Memory, loaded from disk or Git | Each replica loads independently | Keep the last good copy; not ready until the first load succeeds |
 | Audit hash chain | One chain per process | One chain per replica, identified by a chain ID | Primary sink failure: deny |
-| MCP sessions (Streamable HTTP) | Memory | Sticky routing on the `Mcp-Session-Id` header at the load balancer; the gateway re-establishes the upstream session if a call arrives at a new replica | Session error to the agent; the client re-initialises |
+| MCP sessions (Streamable HTTP, legacy era only; modern requests have none) | Memory. The gateway issues the `Mcp-Session-Id` and binds it to the identity | Sticky routing on the `Mcp-Session-Id` header at the load balancer | HTTP 404; the client re-initialises |
+
+**Session key.** Session flags and audit events use a key that the pipeline computes from the authenticated identity and a connection ID created by the gateway, never from a value the client sends. Rate limits and budgets are keyed by identity ([ADR-005](adr/ADR-005-mcp-protocol-eras.md)).
 
 Scaling is horizontal: the Helm chart (T-26) runs two or more replicas with a PodDisruptionBudget and a HorizontalPodAutoscaler on CPU and request rate. A held approval occupies one goroutine and one connection for at most `approvals.timeout_seconds`; it does not block other calls.
 

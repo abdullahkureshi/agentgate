@@ -38,4 +38,5 @@ version-check:
 fuzz:
 	$(GO) test -run='^$$' -fuzz='^FuzzParse$$' -fuzztime=$(FUZZTIME) ./internal/proxy/jsonrpc
 	$(GO) test -run='^$$' -fuzz='^FuzzViews$$' -fuzztime=$(FUZZTIME) ./internal/mcp
+	$(GO) test -run='^$$' -fuzz='^FuzzNewCall$$' -fuzztime=$(FUZZTIME) ./internal/proxy
 	$(GO) test -run='^$$' -fuzz='^FuzzLoad$$' -fuzztime=$(FUZZTIME) ./internal/config

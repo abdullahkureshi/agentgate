@@ -263,7 +263,7 @@ func TestUnsupportedVersionFlow(t *testing.T) {
 		if err != nil || era != EraModern || AcceptsVersion(v, era) {
 			t.Fatalf("%q: %q %v %v", requested, v, era, err)
 		}
-		resp, err := jsonrpc.NewErrorResponse(req.ID, UnsupportedProtocolVersionError(v))
+		resp, err := jsonrpc.NewErrorResponse(req.ID, UnsupportedProtocolVersionError(v, SupportedVersions()))
 		if err != nil {
 			t.Fatal(err)
 		}

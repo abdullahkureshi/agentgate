@@ -1,6 +1,231 @@
 version: "2"
 linters:
   default: standard
+  enable:
+    - depguard
+  settings:
+    # Import rules of docs/ARCHITECTURE.md, "Package dependency rules". A rule
+    # whose files match nothing passes silently: after a change, add a forbidden
+    # import and check that lint fails.
+    depguard:
+      rules:
+        # The longer allow entry wins; external tests import the package itself.
+        pipeline:
+          list-mode: lax
+          files:
+            - "**/internal/pipeline/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/pipeline
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal
+              desc: internal/pipeline imports only the standard library
+        approval:
+          list-mode: lax
+          files:
+            - "**/internal/approval/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/audit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/detect
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/identity
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/pinning
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/policy
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+              desc: stage packages do not import transports
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
+        audit:
+          list-mode: lax
+          files:
+            - "**/internal/audit/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/approval
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/detect
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/identity
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/pinning
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/policy
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+              desc: stage packages do not import transports
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
+        detect:
+          list-mode: lax
+          files:
+            - "**/internal/detect/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/approval
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/audit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/identity
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/pinning
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/policy
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+              desc: stage packages do not import transports
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
+        identity:
+          list-mode: lax
+          files:
+            - "**/internal/identity/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/approval
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/audit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/detect
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/pinning
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/policy
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+              desc: stage packages do not import transports
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
+        pinning:
+          list-mode: lax
+          files:
+            - "**/internal/pinning/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/approval
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/audit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/detect
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/identity
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/policy
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+              desc: stage packages do not import transports
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
+        policy:
+          list-mode: lax
+          files:
+            - "**/internal/policy/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/approval
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/audit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/detect
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/identity
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/pinning
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+              desc: stage packages do not import transports
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
+        ratelimit:
+          list-mode: lax
+          files:
+            - "**/internal/ratelimit/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/approval
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/audit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/detect
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/identity
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/pinning
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/policy
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+              desc: stage packages do not import transports
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
+        telemetry:
+          list-mode: lax
+          files:
+            - "**/internal/telemetry/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/approval
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/audit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/detect
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/identity
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/pinning
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/policy
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
+              desc: stage packages do not import each other
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+              desc: stage packages do not import transports
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
+        proxy:
+          list-mode: lax
+          files:
+            - "**/internal/proxy/**"
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal/approval
+              desc: transports do not import stage packages
+            - pkg: github.com/abdullahkureshi/agentgate/internal/audit
+              desc: transports do not import stage packages
+            - pkg: github.com/abdullahkureshi/agentgate/internal/detect
+              desc: transports do not import stage packages
+            - pkg: github.com/abdullahkureshi/agentgate/internal/identity
+              desc: transports do not import stage packages
+            - pkg: github.com/abdullahkureshi/agentgate/internal/pinning
+              desc: transports do not import stage packages
+            - pkg: github.com/abdullahkureshi/agentgate/internal/policy
+              desc: transports do not import stage packages
+            - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
+              desc: transports do not import stage packages
+            - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
+              desc: transports do not import stage packages
+            - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
+              desc: only cmd/agentgate imports the gateway
 formatters:
   enable:
     - gofmt

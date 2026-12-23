@@ -4,6 +4,9 @@
 - **Date:** 2026-12-16
 - **Spec:** "Security of the gateway itself" (hardening requirements), "Risks, limitations and mitigations" (single point of failure), "Testing, evaluation and red-team benchmarks" (chaos tests); FR-10, FR-11, FR-12, FR-15
 - **Supersedes:** -
+- **Amended by:** [ADR-005](ADR-005-mcp-protocol-eras.md#amendments-to-adr-004) (what is logged, which errors count as an outage, relayed error codes)
+
+> **Amendment note, 2026-12-21 (T-04).** Corrected in place to agree with ADR-004 as amended: the last two sentences of decision 1, the first bullet of decision 4 and "Upstream errors" in decision 6. In the failure table, the policy row now names only a missing bundle; evaluation errors are in the row for call content and policy logic.
 
 ## Context
 
@@ -16,7 +19,7 @@ Things that can fail on the data path:
 | Failure | Examples |
 | --- | --- |
 | Configuration | Invalid `gateway.yaml`, missing secret environment variable, unreadable pin file |
-| Policy | No bundle loaded, evaluation error, undefined decision |
+| Policy | No bundle loaded |
 | Required detector | Rule pack failed to load, PII sidecar down or timed out when PII is required |
 | Call content or policy logic | Normaliser or decoder fails on the payload (invalid UTF-8, broken base64, nesting too deep), a value over a detector's input limit, a Rego evaluation or conflict error, an undefined policy decision |
 | Optional detector | ML sidecar timeout when the ML layer is marked optional |
@@ -28,7 +31,7 @@ Things that can fail on the data path:
 
 ## Decision
 
-**1. Every failure on the data path results in `deny`.** Failures fall into two classes. An **unavailable dependency** (sidecar, Redis or approval channel unreachable or timed out; policy bundle, rule pack or pin file not loaded) is the only thing an interceptor returns as an error. A failure caused by the **call's content or by policy logic** (the "Call content or policy logic" row above, and a schema mismatch) is returned as a `deny` decision with a rule ID such as `policy.eval_error` or `detect.unprocessable`, never as an error ([ADR-004](ADR-004-interceptor-pipeline.md), `Run` step 5). The pipeline ([ADR-004](ADR-004-interceptor-pipeline.md)) converts any stage error, any recovered panic, an unknown or zero-value verdict, an unresolved `require_approval`, a primary audit sink that is not ready before forwarding and a failed write to the primary audit sink into a `deny` decision. The agent receives a JSON-RPC error that names the stage that failed (for example `"blocked: policy engine unavailable"`) and never the internal error text. The full error goes to the structured log with the trace ID.
+**1. Every failure on the data path results in `deny`.** Failures fall into two classes. An **unavailable dependency** (sidecar, Redis or approval channel unreachable or timed out; policy bundle, rule pack or pin file not loaded) is the only thing an interceptor returns as an error. A failure caused by the **call's content or by policy logic** (the "Call content or policy logic" row above, and a schema mismatch) is returned as a `deny` decision with a rule ID such as `policy.eval_error` or `detect.unprocessable`, never as an error ([ADR-004](ADR-004-interceptor-pipeline.md), `Run` step 5). The pipeline ([ADR-004](ADR-004-interceptor-pipeline.md)) converts any stage error, any recovered panic, an unknown or zero-value verdict, an unresolved `require_approval`, a primary audit sink that is not ready before forwarding and a failed write to the primary audit sink into a `deny` decision. The agent receives a JSON-RPC error that names the stage that failed (for example `"blocked: policy engine unavailable"`) and never the internal error text. The structured log gets the trace ID, the stage and, for an unavailable dependency, the error text; for any other error or a panic only its type (and the stack), because the text can hold arguments or credentials.
 
 **2. Startup fails closed too.** An invalid configuration, a missing secret or a policy bundle that fails verification at startup stops the process with a non-zero exit code and a message naming the field path. `/readyz` reports not ready until configuration, policy and required rule packs are loaded, so Kubernetes sends no traffic to a gateway that cannot decide.
 
@@ -53,7 +56,7 @@ fail_open:
 
 When it is active and not expired:
 
-- An **error** returned by a check at stage 2, 3, 4 or 6 that marks an unavailable dependency (it wraps `pipeline.ErrUnavailable`) becomes `allow` instead of `deny`. Fail-open covers broken dependencies, not negative decisions and not bugs. Failures caused by the call's content or by policy logic (a Rego conflict, an undefined decision, a payload the normaliser cannot process, an oversized value) are `deny` decisions, not errors, so crafted input can never trigger fail-open; an error that is not marked as unavailability is treated the same way.
+- An **error** returned by a check at stage 2, 3, 4 or 6 that marks an unavailable dependency (made with `pipeline.Unavailable`) becomes `allow` instead of `deny`. Fail-open covers broken dependencies, not negative decisions and not bugs. Failures caused by the call's content or by policy logic (a Rego conflict, an undefined decision, a payload the normaliser cannot process, an oversized value) are `deny` decisions, not errors, so crafted input can never trigger fail-open; an error that is not itself marked as unavailability, or that combines several errors, is treated the same way.
 - The complete list of what fail-open never covers is in [ADR-004, `Run` step 7](ADR-004-interceptor-pipeline.md#semantics-of-run). In short: stage 1 (authentication); stage 5 (approval), so an unreachable approval channel denies just like an approval timeout (FR-10) and a high-risk call never runs without a human; the primary audit sink and every recorder; request validation in the transport (size limit, malformed JSON-RPC) and method routing; panics; a cancelled request; explicit `deny` and `require_approval` decisions; and upstream errors. An unauthenticated, unapproved or unrecorded call is never acceptable.
 - **Panics always deny.** A panic is a bug, and an attacker can often trigger it with crafted input. If fail-open turned panics into `allow`, a crafted payload could switch off a required detector for its own call.
 - The gateway logs a `WARN` at startup with the reason and expiry, marks every affected call with `"fail_open": true` in the audit event, increments `agentgate_fail_open_total{stage}`, and exposes `agentgate_fail_open_active` (1 or 0) so an alert can fire for as long as the switch is on.
@@ -65,7 +68,7 @@ When it is active and not expired:
 
 - Redis unreachable means deny for every call that needs shared state (T-18).
 - Approval timeout means deny (`approvals.on_timeout: deny`, the only value accepted in v1).
-- Upstream errors are not policy decisions. The call is blocked, but the audit event and metrics record it as `outcome: upstream_error`, separate from policy denials; the agent receives the server's JSON-RPC error code with a gateway-written message (the server's text is untrusted). Nothing is retried that could duplicate a side effect. A circuit breaker per upstream stops calls to a failing server ([ADR-004](ADR-004-interceptor-pipeline.md), step 9).
+- Upstream errors are not policy decisions. The call is blocked, but the audit event and metrics record it as `outcome: upstream_error`, separate from policy denials; the agent receives the server's JSON-RPC error code with a gateway-written message (the server's text is untrusted). Codes that MCP reserves are not relayed ([ADR-005](ADR-005-mcp-protocol-eras.md), rule 4). Nothing is retried that could duplicate a side effect. A circuit breaker per upstream stops calls to a failing server ([ADR-004](ADR-004-interceptor-pipeline.md), step 9).
 - The primary audit sink is checked before a call is forwarded; if it is not ready, the call is denied before any side effect happens. A write that fails after forwarding withholds the result, but cannot undo the side effect (ADR-004, step 14).
 - Export sinks (SIEM, OTLP) are not the primary audit sink. They are buffered and asynchronous, and their failure never blocks the data path (T-23); dropped events are counted.
 
