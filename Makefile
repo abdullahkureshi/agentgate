@@ -40,3 +40,4 @@ fuzz:
 	$(GO) test -run='^$$' -fuzz='^FuzzViews$$' -fuzztime=$(FUZZTIME) ./internal/mcp
 	$(GO) test -run='^$$' -fuzz='^FuzzNewCall$$' -fuzztime=$(FUZZTIME) ./internal/proxy
 	$(GO) test -run='^$$' -fuzz='^FuzzLoad$$' -fuzztime=$(FUZZTIME) ./internal/config
+	$(GO) test -run='^$$' -fuzz='^FuzzVerify$$' -fuzztime=$(FUZZTIME) ./internal/audit
