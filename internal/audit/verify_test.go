@@ -161,6 +161,8 @@ func TestIncomplete(t *testing.T) {
 		"not JSON":              last[:strings.Index(last, `,"time"`)] + `,time`,
 		"not ASCII":             last[:strings.Index(last, `alice`)] + "\u00e9",
 		"spaces":                strings.Replace(last, `"seq":4`, `"seq": 4`, 1)[:200],
+		"tab between members":   strings.Replace(last, `,"event"`, "\t"+`,"event"`, 1)[:200],
+		"full ID in capitals":   strings.Replace(last, a[0][15:47], strings.Repeat("F", 32), 1)[:len(`{"chain_id":"c-","seq":`)+32] + `1,"time":"`,
 		"NUL, as after a crash": strings.Repeat("\x00", 100),
 		"start, then NUL":       last[:100] + "\x00\x00",
 	} {

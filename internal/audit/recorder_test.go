@@ -342,6 +342,37 @@ func TestBrokenFromTheStart(t *testing.T) {
 	}
 }
 
+// TestSinkIsGone: while the check of a sink fails, nothing is written to it, and
+// Ready fails also when the last write succeeded.
+func TestSinkIsGone(t *testing.T) {
+	gone := errors.New("the file was moved")
+	sink := &fakeSink{}
+	rec := newTestRecorder(t, sink)
+	record(t, rec, "a")
+	var err error
+	rec.check = func() error { return err }
+	before := sink.String()
+	err = gone
+	if got := rec.Ready(context.Background()); !errors.Is(got, gone) {
+		t.Errorf("Ready = %v", got)
+	}
+	if got := rec.Record(context.Background(), testCall("b"), allowed()); !errors.Is(got, gone) || sink.String() != before {
+		t.Errorf("Record = %v, log %q", got, sink.String())
+	}
+	err = nil
+	if got := rec.Ready(context.Background()); !errors.Is(got, gone) {
+		t.Errorf("Ready before an event shows that the log works = %v", got)
+	}
+	record(t, rec, "c")
+	if got := rec.Ready(context.Background()); got != nil {
+		t.Errorf("Ready after recovery = %v", got)
+	}
+	wantCalls(t, sink.String(), 2, 1)
+	if m := decode(t, callLines(sink.String())[1]); m["events_lost"] != 1.0 {
+		t.Errorf("events_lost = %v, want 1", m["events_lost"])
+	}
+}
+
 // TestSinkBreaksLater fixes the limit that docs/audit.md describes: calls that
 // are at the MCP server when the sink breaks have no event. Each of them is
 // denied and named in the gateway's log, and no later call is forwarded.
