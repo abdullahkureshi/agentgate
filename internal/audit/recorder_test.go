@@ -215,7 +215,8 @@ func TestWriteFailure(t *testing.T) {
 }
 
 // TestCutOffWrites fails a write after every possible number of bytes. The
-// events around it stay intact, and a cut-off event is always reported.
+// events around it stay intact, and a cut-off event is always reported as
+// incomplete, never as a problem.
 func TestCutOffWrites(t *testing.T) {
 	size := len(testLog(t, 3)[2]) + 1
 	for n := range size + 1 {
@@ -235,9 +236,7 @@ func TestCutOffWrites(t *testing.T) {
 		case n >= size-1: // the event is complete, at most the line feed was missing
 			wantCalls(t, sink.String(), 4, 1)
 		default:
-			if rep := wantProblem(t, sink.String(), 3, "not a complete audit event"); rep.ProblemCount != 1 || rep.Events != 4 {
-				t.Fatalf("after %d bytes: %d problems, %d events", n, rep.ProblemCount, rep.Events)
-			}
+			wantIncomplete(t, sink.String(), 4, 3)
 		}
 	}
 	// A failure in the line feed that ends the cut-off line.
@@ -251,9 +250,7 @@ func TestCutOffWrites(t *testing.T) {
 	}
 	sink.fail(-1, nil)
 	record(t, rec, "x")
-	if rep := wantProblem(t, sink.String(), 2, "not a complete"); rep.Events != 2 || rep.ProblemCount != 2 {
-		t.Errorf("report = %+v", rep)
-	}
+	wantIncomplete(t, sink.String(), 2, 2, 3)
 }
 
 // shortWriter writes 3 bytes of each line, and says so without an error.

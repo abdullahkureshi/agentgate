@@ -41,18 +41,17 @@ func TestTampering(t *testing.T) {
 		{"delete first", edit(func(l []string) []string { return l[1:] }), 1, "starts with seq 2", 1},
 		{"swap", edit(func(l []string) []string { l[2], l[3] = l[3], l[2]; return l }), 3, "seq is 4", 3},
 		{"copy", edit(func(l []string) []string { return slices.Insert(l, 3, l[2]) }), 4, "seq is 3", 1},
-		{"insert text", edit(func(l []string) []string { return slices.Insert(l, 3, "hello") }), 4, "not a complete audit event", 1},
-		{"insert object", edit(func(l []string) []string { return slices.Insert(l, 3, "{}") }), 4, "not a complete audit event", 1},
+		{"insert text", edit(func(l []string) []string { return slices.Insert(l, 3, "hello") }), 4, "not an audit event", 1},
+		{"insert object", edit(func(l []string) []string { return slices.Insert(l, 3, "{}") }), 4, "not an audit event", 1},
 		{"insert empty", edit(func(l []string) []string { return slices.Insert(l, 3, "") }), 4, "empty", 1},
 		{"insert of another chain", edit(func(l []string) []string { return slices.Insert(l, 3, other[1]) }), 4, "starts with seq 2", 1},
 		{"insert sealed", edit(func(l []string) []string { return slices.Insert(l, 3, seal(`{"a":1}`)) }), 4, "chain_id, seq or prev_hash is missing", 1},
 		{"wrong start", joinLines([]string{seal(strings.Replace(unseal(good[0]), genesis(verify(t, joinLines(good)).Chains[0].ID), genesis("x"), 1))}), 1, "not the start value", 1},
-		{"cut in the last line", joinLines(good)[:len(joinLines(good))-20], 6, "the last line is incomplete", 1},
 		{"whole log twice", joinLines(good) + joinLines(good), 7, "seq is 1 but line 6", 1},
 		{"byte order mark", "\ufeff" + joinLines(good), 1, "the line was changed", 0},
-		{"spaces at the end", edit(func(l []string) []string { l[2] += " "; return l }), 3, "not a complete", 0},
-		{"two carriage returns", strings.Replace(joinLines(good), "\n", "\r\r\n", 1), 1, "not a complete", 0},
-		{"utf-16", "{\x00\"\x00\n\x00", 1, "not a complete", 0},
+		{"spaces at the end", edit(func(l []string) []string { l[2] += " "; return l }), 3, "not an audit event", 0},
+		{"two carriage returns", strings.Replace(joinLines(good), "\n", "\r\r\n", 1), 1, "not an audit event", 0},
+		{"utf-16", "{\x00\"\x00\n\x00", 1, "not an audit event", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -123,6 +122,54 @@ func TestValidLogs(t *testing.T) {
 	}
 	if rep := verify(t, ""); rep.Valid() || rep.Events != 0 || rep.ProblemCount != 0 {
 		t.Errorf("empty log: %+v", rep)
+	}
+}
+
+// TestIncomplete cuts a line at every byte. At the end of a chain that is
+// incomplete, wherever the line is in the file. Inside a chain it is a problem.
+func TestIncomplete(t *testing.T) {
+	a, b := testLog(t, 4), testLog(t, 2)
+	last := a[3]
+	for n := 1; n < len(last); n++ {
+		wantIncomplete(t, joinLines(a[:3])+last[:n], 3, 4)                                                                   // crash
+		wantIncomplete(t, joinLines([]string{a[0], a[1], a[2], last[:n], b[0], b[1]}), 5, 4)                                 // and a new chain
+		wantIncomplete(t, joinLines([]string{a[0], a[1], a[2], last[:n], last}), 4, 4)                                       // full disk, the chain goes on
+		wantIncomplete(t, strings.ReplaceAll(joinLines([]string{a[0], b[0][:n%(len(b[0])-1)+1], b[0]}), "\n", "\r\n"), 2, 2) // start of a chain
+		wantProblem(t, joinLines([]string{a[0], a[1], a[2][:n], a[3]}), 4, "seq is 4 but line 2 of the same chain has 2")
+	}
+	wantIncomplete(t, joinLines(slices.Concat(a[:1], slices.Repeat([]string{a[1][:80]}, 5))), 1, 2, 3, 4, 5, 6)
+	rep := verify(t, joinLines(slices.Repeat([]string{"{"}, 30)))
+	if rep.Valid() || rep.IncompleteCount != 30 || len(rep.Incomplete) != maxProblems {
+		t.Errorf("30 incomplete lines: %+v", rep)
+	}
+
+	// Lines that no write can leave there.
+	for name, line := range map[string]string{
+		"later event":           strings.Replace(last, `"seq":4`, `"seq":5`, 1)[:200],
+		"later event, seq cut":  last[:len(`{"chain_id":"c-","seq":`)+32] + "5",
+		"seq of two digits":     strings.Replace(last, `"seq":4`, `"seq":44`, 1)[:200],
+		"written event":         a[2][:200],
+		"new chain, not at 1":   strings.Replace(last, a[0][13:47], "c-"+strings.Repeat("0", 32), 1)[:200],
+		"wrong first member":    `{"seq":4`,
+		"ID in capitals":        strings.ToUpper(last[:40]),
+		"ID is not hexadecimal": `{"chain_id":"c-5x`,
+		"long ID":               last[:47] + `0","seq":4,`,
+		"complete without hash": unseal(last),
+		"changed, hash damaged": strings.Replace(last, `"hash":"sha256:`, `"hash":"sha256-`, 1),
+		"text after the event":  last + " ",
+		"text after the start":  last[:200] + "\x01",
+		"not JSON":              last[:strings.Index(last, `,"time"`)] + `,time`,
+		"not ASCII":             last[:strings.Index(last, `alice`)] + "\u00e9",
+		"spaces":                strings.Replace(last, `"seq":4`, `"seq": 4`, 1)[:200],
+		"NUL, as after a crash": strings.Repeat("\x00", 100),
+		"start, then NUL":       last[:100] + "\x00\x00",
+	} {
+		t.Run(name, func(t *testing.T) {
+			rep := wantProblem(t, joinLines([]string{a[0], a[1], a[2], line, b[0], b[1]}), 4, "")
+			if rep.ProblemCount != 1 || rep.IncompleteCount != 0 {
+				t.Errorf("report = %+v", rep)
+			}
+		})
 	}
 }
 
@@ -207,6 +254,7 @@ func FuzzVerify(f *testing.F) {
 	f.Add([]byte(joinLines(lines)))
 	f.Add([]byte(strings.Join(lines, "\r\n")))
 	f.Add([]byte(lines[0][:90]))
+	f.Add([]byte(joinLines([]string{lines[0], lines[1][:200], lines[1], lines[2][:300]})))
 	f.Add([]byte(joinLines([]string{lines[1], lines[0], ""})))
 	f.Add([]byte(seal(`{"chain_id":"c-00000000000000000000000000000000","seq":1,"a":[{"b":{}},"c",1],"prev_hash":"`+genesis("c-00000000000000000000000000000000")+`"}`) + "\n"))
 	f.Add([]byte(seal(`{"a":{"a":[[]],"a":1}}`)))
@@ -226,8 +274,11 @@ func FuzzVerify(f *testing.F) {
 			if len(log) > 0 && log[len(log)-1] != '\n' {
 				rows++
 			}
-			if events != rep.Events || rep.Events+rep.ProblemCount != rows {
-				t.Fatalf("%d events, %d in chains, %d problems, %d lines", rep.Events, events, rep.ProblemCount, rows)
+			if events != rep.Events || rep.Events+rep.ProblemCount+rep.IncompleteCount != rows {
+				t.Fatalf("%d events, %d in chains, %d problems, %d incomplete, %d lines", rep.Events, events, rep.ProblemCount, rep.IncompleteCount, rows)
+			}
+			if rep.Valid() && rep.ProblemCount+rep.IncompleteCount != 0 {
+				t.Fatalf("valid with a finding: %+v", rep)
 			}
 			if !rep.Valid() {
 				continue

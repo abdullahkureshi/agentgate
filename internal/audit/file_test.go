@@ -71,8 +71,8 @@ func TestRestartAfterCrash(t *testing.T) {
 		_ = r.Close()
 		if tt.valid {
 			wantCalls(t, readFile(t, path), 3, 2)
-		} else if rep := wantProblem(t, readFile(t, path), 2, "not a complete"); rep.ProblemCount != 1 || rep.Events != 4 {
-			t.Errorf("report = %+v", rep)
+		} else {
+			wantIncomplete(t, readFile(t, path), 4, 2)
 		}
 	}
 }

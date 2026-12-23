@@ -125,6 +125,17 @@ func wantCalls(t testing.TB, log string, calls uint64, chains int) *Report {
 	return rep
 }
 
+// wantIncomplete checks a log in which these incomplete lines are the only
+// finding.
+func wantIncomplete(t testing.TB, log string, events uint64, lines ...uint64) {
+	t.Helper()
+	rep := verify(t, log)
+	if rep.Valid() || rep.ProblemCount != 0 || rep.Events != events || !slices.Equal(rep.Incomplete, lines) || rep.IncompleteCount != uint64(len(lines)) {
+		t.Fatalf("valid=%t events=%d problems=%v incomplete=%v, want %d events and only the incomplete lines %v",
+			rep.Valid(), rep.Events, rep.Problems, rep.Incomplete, events, lines)
+	}
+}
+
 // wantProblem checks the first problem.
 func wantProblem(t testing.TB, log string, line uint64, reason string) *Report {
 	t.Helper()

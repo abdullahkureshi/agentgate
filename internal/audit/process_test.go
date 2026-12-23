@@ -116,12 +116,7 @@ func TestKilledProcess(t *testing.T) {
 	r := openTestFile(t, path)
 	record(t, r, "after")
 	rep := verify(t, readFile(t, path))
-	if len(rep.Chains) != 4 || rep.ProblemCount > 3 || rep.Chains[3].ID != r.chain.id || rep.Chains[3].Events != 2 {
-		t.Errorf("%d chains, problems %v", len(rep.Chains), rep.Problems)
-	}
-	for _, p := range rep.Problems {
-		if !strings.Contains(p.Reason, "a write was cut off") {
-			t.Errorf("line %d: %s", p.Line, p.Reason)
-		}
+	if len(rep.Chains) != 4 || rep.ProblemCount != 0 || rep.IncompleteCount > 3 || rep.Chains[3].ID != r.chain.id || rep.Chains[3].Events != 2 {
+		t.Errorf("%d chains, problems %v, incomplete lines %v", len(rep.Chains), rep.Problems, rep.Incomplete)
 	}
 }
