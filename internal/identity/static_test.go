@@ -117,9 +117,8 @@ func TestRefusalsAreIdentical(t *testing.T) {
 	other, _ := GenerateKey()
 	long := strings.Repeat("a", maxKeyBytes+1)
 	longSum := sha256.Sum256([]byte(long))
-	emptySum := sha256.Sum256(nil)
-	// Hashes that config.Load would refuse or that no client can use.
-	agents := []config.Agent{agent(t, "alice", hash), agent(t, "long", hex.EncodeToString(longSum[:])), agent(t, "empty", hex.EncodeToString(emptySum[:]))}
+	// The second hash is one that no client can use.
+	agents := []config.Agent{agent(t, "alice", hash), agent(t, "long", hex.EncodeToString(longSum[:]))}
 
 	creds := map[string]pipeline.Credentials{
 		"missing": {}, "over-long": {APIKey: long}, "huge": {APIKey: strings.Repeat(key, 10_000)}, "unknown": {APIKey: other},
@@ -148,6 +147,19 @@ func TestRefusalsAreIdentical(t *testing.T) {
 	}
 }
 
+// TestEmptyKeyNeverMatches: NewStatic refuses the hash of an empty key, and find
+// would not accept it either.
+func TestEmptyKeyNeverMatches(t *testing.T) {
+	sum := sha256.Sum256(nil)
+	s := &Static{agents: []pipeline.Identity{{Agent: "empty"}}, hashes: []keyHash{{hash: parseHash(t, hex.EncodeToString(sum[:]))}}}
+	for name, key := range map[string]string{"empty": "", "over-long": strings.Repeat("a", maxKeyBytes+1)} {
+		cc := &pipeline.CallContext{Credentials: pipeline.Credentials{APIKey: key}}
+		if d, err := s.Handle(context.Background(), cc); err != nil || d.Verdict != pipeline.VerdictDeny || cc.Identity.Agent != "" {
+			t.Errorf("%s key: %v, %v, identity %+v", name, d, err, cc.Identity)
+		}
+	}
+}
+
 func TestNoAgents(t *testing.T) {
 	key, _ := GenerateKey()
 	var logs bytes.Buffer
@@ -167,11 +179,13 @@ func TestNoAgents(t *testing.T) {
 func TestNewStaticRejects(t *testing.T) {
 	_, h1 := GenerateKey()
 	_, h2 := GenerateKey()
+	emptySum := sha256.Sum256(nil)
 	for name, agents := range map[string][]config.Agent{
 		"no name":        {agent(t, "", h1)},
 		"duplicate name": {agent(t, "a", h1), agent(t, "a", h2)},
 		"no hash":        {agent(t, "a")},
 		"unset hash":     {{Name: "a", KeySHA256: []config.KeyHash{{}}}},
+		"empty key":      {agent(t, "a", h1, hex.EncodeToString(emptySum[:]))},
 		"shared hash":    {agent(t, "a", h1), agent(t, "b", h2, h1)},
 	} {
 		s, err := NewStatic(agents, nil)

@@ -37,8 +37,9 @@ type keyHash struct {
 }
 
 // NewStatic returns the stage-1 interceptor for the agents of the
-// configuration. It rejects what config.Load rejects: a missing or duplicate
-// name, an agent without a hash, and a hash that two agents share. Without
+// configuration. It rejects a missing or duplicate name, an agent without a
+// hash, the hash of an empty key, and a hash that two agents share; config.Load
+// rejects these too and also checks the form of names and groups. Without
 // agents it logs a warning, because every call is then denied. A nil logger
 // means slog.Default().
 func NewStatic(agents []config.Agent, logger *slog.Logger) (*Static, error) {
@@ -47,6 +48,7 @@ func NewStatic(agents []config.Agent, logger *slog.Logger) (*Static, error) {
 	}
 	s := &Static{}
 	names := make(map[string]bool, len(agents))
+	emptyKey := sha256.Sum256(nil)
 	for i, a := range agents {
 		if a.Name == "" || names[a.Name] {
 			return nil, fmt.Errorf("identity: agent %d has a missing or duplicate name", i)
@@ -57,7 +59,10 @@ func NewStatic(agents []config.Agent, logger *slog.Logger) (*Static, error) {
 		}
 		for _, h := range a.KeySHA256 {
 			if !h.IsSet() {
-				return nil, fmt.Errorf("identity: agent %q has an empty key hash", a.Name)
+				return nil, fmt.Errorf("identity: agent %q has an unset key hash", a.Name)
+			}
+			if h.Match(emptyKey) == 1 {
+				return nil, fmt.Errorf("identity: agent %q has the hash of an empty key", a.Name)
 			}
 			for _, other := range s.hashes {
 				if other.agent != i && other.hash.Equal(h) {
