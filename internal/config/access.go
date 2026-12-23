@@ -124,13 +124,18 @@ func ParseKeyHash(s string) (KeyHash, error) {
 // IsSet reports whether h holds a hash.
 func (h KeyHash) IsSet() bool { return h.sum != nil }
 
-// Equal compares with the hash of a presented key in constant time. It returns
+// Match compares with the hash of a presented key in constant time. It returns
 // 1 when they are equal and 0 otherwise, for use with crypto/subtle.
-func (h KeyHash) Equal(sum [sha256.Size]byte) int {
+func (h KeyHash) Match(sum [sha256.Size]byte) int {
 	if h.sum == nil {
 		return 0
 	}
 	return subtle.ConstantTimeCompare([]byte(*h.sum), sum[:])
+}
+
+// Equal reports whether both hold the same hash.
+func (h KeyHash) Equal(other KeyHash) bool {
+	return h.sum != nil && other.sum != nil && *h.sum == *other.sum
 }
 
 // String implements fmt.Stringer without revealing the hash.
@@ -179,7 +184,7 @@ func validateAgents(agents []Agent, errs *errorList) {
 				errs.add(path, errNotKeyHash.Error())
 				continue
 			}
-			if h.Equal(empty) == 1 {
+			if h.Match(empty) == 1 {
 				errs.add(path, "is the hash of an empty key")
 			}
 			if first, dup := hashes[*h.sum]; dup {

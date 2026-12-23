@@ -44,7 +44,7 @@ func TestLoadAgentsAndAccess(t *testing.T) {
 	cfg = checkLoad(t, withAgents("access:\n  default: allow\n  rules:\n    - { id: r1, agents: [claude-code, 'claude*', '*'], servers: [fs, 'f*', '*'], tools: [read_file, 'get_*', '*', Größe], action: deny }\n"), "", "")
 	a := cfg.Agents[0]
 	if a.Name != "claude-code" || a.Groups[0] != "developers" || len(a.KeySHA256) != 2 ||
-		a.KeySHA256[0].Equal(sha256.Sum256([]byte("one"))) != 1 || a.KeySHA256[0].Equal(sha256.Sum256([]byte("two"))) != 0 {
+		a.KeySHA256[0].Match(sha256.Sum256([]byte("one"))) != 1 || a.KeySHA256[0].Match(sha256.Sum256([]byte("two"))) != 0 {
 		t.Errorf("agent = %+v", a)
 	}
 	if r := cfg.Access.Rules[0]; cfg.Access.Default != ActionAllow || r.ID != "r1" || r.Action != ActionDeny || len(r.Tools) != 4 {
@@ -155,7 +155,7 @@ func TestKeyHashNeverPrinted(t *testing.T) {
 	}
 
 	var unset KeyHash
-	if unset.IsSet() || unset.Equal([32]byte{}) != 0 || !h.IsSet() {
+	if unset.IsSet() || unset.Match([32]byte{}) != 0 || !h.IsSet() {
 		t.Error("the zero KeyHash must match nothing")
 	}
 	for _, bad := range []string{`1`, `null`, `"` + fakeSecret + `"`} {
