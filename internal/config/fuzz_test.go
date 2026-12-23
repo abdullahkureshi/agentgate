@@ -26,6 +26,7 @@ func FuzzLoad(f *testing.F) {
 		minimal + "fail_open: { enabled: true, reason: r, until: '2026-12-17T08:00:00Z' }\n",
 		minimal + "limits: { per_tool: { gh/x: { calls_per_minute: 1 } } }\n",
 		minimal + "limits: { default: { daily_budget_eur: 1e-400 } }\naudit: { sinks: [otlp] }\n",
+		minimal + "audit: { sinks: [file], file: { path: audit.log } }\n",
 		"a: &a [x]\nb: *a\n",
 		withAgents(rule("id: r, agents: ['claude*'], servers: ['*'], tools: ['get_*', Größe], action: deny")),
 		minimal + "agents: [ { name: a, key_sha256: [" + fakeAgentKey + "] } ]\n",
@@ -100,7 +101,7 @@ func FuzzLoad(f *testing.F) {
 		if !cfg.Detectors.Secrets.Required || !cfg.Detectors.Injection.Required {
 			t.Fatal("built-in detector optional in a valid config")
 		}
-		if !slices.Contains(cfg.Audit.Sinks, "stdout") {
+		if hasFile := slices.Contains(cfg.Audit.Sinks, "file"); hasFile != (cfg.Audit.File != nil) || !hasFile && !slices.Contains(cfg.Audit.Sinks, "stdout") {
 			t.Fatalf("no primary audit sink: %v", cfg.Audit.Sinks)
 		}
 		if l := cfg.Limits.Default; l != nil && *l == (Limit{}) {

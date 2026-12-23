@@ -171,7 +171,7 @@ limits:
   per_tool:
     github/push_files: { daily_budget_eur: 0.5 }
 approvals: { channel: webhook, timeout_seconds: 600 }
-audit: { sinks: [otlp, stdout], log_payloads: true }
+audit: { sinks: [otlp, stdout], log_payloads: false }
 `, nil)
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -197,7 +197,7 @@ audit: { sinks: [otlp, stdout], log_payloads: true }
 	if cfg.Approvals.Channel != "webhook" || cfg.Approvals.OnTimeout != "deny" {
 		t.Errorf("approvals = %+v", cfg.Approvals)
 	}
-	if !cfg.Audit.LogPayloads || strings.Join(cfg.Audit.Sinks, ",") != "otlp,stdout" {
+	if cfg.Audit.LogPayloads || strings.Join(cfg.Audit.Sinks, ",") != "otlp,stdout" {
 		t.Errorf("audit = %+v", cfg.Audit)
 	}
 }
@@ -238,7 +238,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"reload zero", minimal + "policy: { bundle: b, reload_seconds: 0 }\n", []string{"policy.reload_seconds: must be at least 1"}},
 		{"on_timeout allow", minimal + "approvals: { channel: slack, on_timeout: allow }\n", []string{`approvals.on_timeout: must be one of "deny"`}},
 		{"approvals without channel", minimal + "approvals: { timeout_seconds: 10 }\n", []string{`approvals: missing required field "channel"`}},
-		{"unknown sink", minimal + "audit: { sinks: [kafka] }\n", []string{`audit.sinks[0]: must be one of "stdout", "otlp", "syslog"`}},
+		{"unknown sink", minimal + "audit: { sinks: [kafka] }\n", []string{`audit.sinks[0]: must be one of "stdout", "file", "otlp", "syslog"`}},
 		{"empty limit", minimal + "limits: { default: {} }\n", []string{"limits.default: must have at least 1 field(s)"}},
 		{"negative budget", minimal + "limits: { default: { daily_budget_eur: -1 } }\n", []string{"limits.default.daily_budget_eur: must be greater than 0"}},
 		{"bad agent key", minimal + "limits: { per_agent: { '-x': { calls_per_minute: 1 } } }\n", []string{`limits.per_agent: invalid key "-x"`}},

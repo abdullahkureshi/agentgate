@@ -348,17 +348,42 @@ func TestBundleCredentialForms(t *testing.T) {
 	}
 }
 
-// TestAuditNeedsPrimarySink: stdout is the only primary audit sink, and
+// TestAuditNeedsPrimarySink: stdout and file are the primary audit sinks, and
 // without one the pipeline cannot start (ADR-004).
 func TestAuditNeedsPrimarySink(t *testing.T) {
-	const want = `audit.sinks: must include "stdout"`
+	const want = `audit.sinks: must include a primary audit sink, "stdout" or "file"`
 	for sinks, wantErr := range map[string]string{
 		"[stdout]": "", "[otlp, stdout]": "", "[stdout, otlp, syslog]": "",
 		"[otlp]": want, "[syslog]": want, "[otlp, syslog]": want,
 	} {
 		checkLoad(t, minimal+"audit: { sinks: "+sinks+" }\n", wantErr, "")
 	}
-	checkLoad(t, minimal+"audit: { log_payloads: true }\n", "", "")
+}
+
+func TestAuditFile(t *testing.T) {
+	const noFile, notAllowed, badPath = `audit.file: required when audit.sinks includes "file"`,
+		`audit.file: not allowed when audit.sinks does not include "file"`, "audit.file.path: must not be blank"
+	for audit, want := range map[string]string{
+		"{ sinks: [file], file: { path: /var/log/agentgate/audit.log } }": "",
+		"{ sinks: [stdout, file, otlp], file: { path: audit.log } }":      "",
+		"{ sinks: [file] }":                                    noFile,
+		"{ file: { path: audit.log } }":                        notAllowed,
+		"{ sinks: [stdout, otlp], file: { path: audit.log } }": notAllowed,
+		"{ sinks: [file], file: {} }":                          `audit.file: missing required field "path"`,
+		"{ sinks: [file], file: { path: '' } }":                "audit.file.path: must not be empty",
+		"{ sinks: [file], file: { path: ' ' } }":               badPath,
+		`{ sinks: [file], file: { path: "a\nb" } }`:            badPath,
+		"{ sinks: [file], file: { path: a, mode: 1 } }":        `audit.file: unknown field "mode"`,
+		"{ sinks: [file], file: { path: '${LOG}' } }":          "audit.file.path: environment references",
+		"{ log_payloads: false }":                              "",
+		"{ log_payloads: true }":                               "audit.log_payloads: is not supported yet",
+	} {
+		checkLoad(t, minimal+"audit: "+audit+"\n", want, "")
+	}
+	cfg, err := loadString(t, minimal+"audit: { sinks: [file], file: { path: audit.log } }\n", nil)
+	if err != nil || cfg.Audit.File == nil || cfg.Audit.File.Path != "audit.log" {
+		t.Errorf("audit = %+v, %v", cfg, err)
+	}
 }
 
 // TestListenStrict: values that only a bind would have rejected.
