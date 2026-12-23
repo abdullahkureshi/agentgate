@@ -1,0 +1,34 @@
+# Two agents and what they may do. Explained in docs/agents-and-access.md.
+# The hashes are placeholders that match no key. Make real ones with:
+#   agentgate key generate
+upstreams:
+  - name: github
+    transport: http
+    url: http://github-mcp.mcp.svc:8080/mcp
+  - name: filesystem
+    transport: stdio
+    command: ["mcp-server-filesystem", "/workspace"]
+agents:
+  - name: claude-code
+    groups: [developers]
+    key_sha256: ["0000000000000000000000000000000000000000000000000000000000000000"]
+  - name: ci-bot
+    key_sha256: ["1111111111111111111111111111111111111111111111111111111111111111"]
+access:
+  default: deny
+  rules:
+    - id: read-code
+      agents: ["*"]
+      servers: [github]
+      tools: [search_code, "get_*", "list_*"]
+      action: allow
+    - id: workspace
+      agents: [claude-code]
+      servers: [filesystem]
+      tools: [read_file, write_file]
+      action: allow
+    - id: no-secret-alerts
+      agents: ["*"]
+      servers: [github]
+      tools: ["get_secret_*", "list_secret_*"]
+      action: deny
