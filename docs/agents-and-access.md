@@ -14,7 +14,7 @@ Two sections of `gateway.yaml` decide who may call which tool (FR-02): `agents` 
 
    It prints the key, which starts with `agk_`, and `key_sha256`, its hash. The key is not stored and cannot be shown again.
 
-2. Give the key to the agent, for example through a secret manager. Never write it in `gateway.yaml`: a key anywhere in the file is an error.
+2. Give the key to the agent, for example through a secret manager. Never write it in `gateway.yaml`: a key anywhere in the file, also in a comment, is an error that names the line.
 3. Put the hash in the file:
 
    ```yaml
@@ -72,13 +72,13 @@ A `*` anywhere else is an error. There are no regular expressions.
 
 So if a server has two tools whose names differ only by case, you cannot deny just one of them: a deny rule for one denies both. To allow only one, use `default: deny` and allow that name.
 
-Case variants are the pairs of Unicode simple case folding, for example `K` and the Kelvin sign (U+212A). Other lookalikes, such as a Cyrillic `а`, or `ß` and `ss`, are different names.
+Case variants are the pairs of Unicode simple case folding, for example `K` and the Kelvin sign (U+212A). Other lookalikes are different names, for example a Cyrillic `а`, `ß` and `ss`, or `é` written as one character and as `e` with a combining accent. A deny rule for one does not cover the other.
 
 Prefer `default: deny` with a list of allowed tools. The gateway logs a warning at startup for `default: allow` and for each rule that allows `*`.
 
 Write the name as the MCP server reports it, without the server name: `push_files`, not `github/push_files`. The configuration check finds agents and servers that do not exist, but it cannot know the tools of a server.
 
-A call with a tool name that is empty or has spaces, `*`, control characters or invisible characters is always denied, because no deny rule could name it.
+A call with a tool name that is empty or has spaces, `*`, control characters or invisible characters is always denied, because no deny rule could name it. Invisible characters include variation selectors (such as U+FE0F), fillers (such as U+3164) and everything else that Unicode marks as ignorable. A pattern with such a character is an error.
 
 ## What the agent sees
 
@@ -95,6 +95,6 @@ A denied call gets a JSON-RPC error that names the tool and the rule. The audit 
 | `tools.unlisted` | No rule allows the tool, and the default is `deny` |
 | `tools.invalid_name` | No rule can name this tool |
 
-`tools/list` works for an agent that may call at least one tool of the server. Tools that it may not call are removed from the list, by the same matching rules; the outcome for the audit log is then `redact` with the rule `tools.hidden`. This only helps the agent to plan. The check happens at each call.
+`tools/list` works for an agent that may call at least one tool of the server. Tools that it may not call are removed from the list, by the same matching rules; the outcome for the audit log is then `redact`, usually with the rule `tools.hidden`. `tools.hidden` does not mean that content was masked, and it is missing when another check changed the same list first; masked content is in the detections of the audit event. This only helps the agent to plan. The check happens at each call.
 
 In shadow mode the access list blocks and hides nothing; the outcome says what enforce mode would do.

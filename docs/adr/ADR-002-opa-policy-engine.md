@@ -35,6 +35,8 @@ Use [Open Policy Agent](https://www.openpolicyagent.org/) embedded as a Go libra
 
   *Note, 2026-12-24 (T-08):* `Result` is `pipeline.Decision`, because it has the same fields. `Input` starts with the identity, the server and the tool; the tasks that need more fields add them.
 
+  The stage-6 filter for `tools/list` asks the same evaluator about each tool of the list. There is no call then, so the question has no arguments, and rules on arguments, risk or rate must not deny it: a usable tool would disappear from the list. T-09 adds the arguments to `Input` together with a field that marks this question; T-15 passes that field on to Rego.
+
 - **Input document.** Built from the `CallContext` ([ADR-004](ADR-004-interceptor-pipeline.md)); field names follow the spec's example policy:
 
   ```json
