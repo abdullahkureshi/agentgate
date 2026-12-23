@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/abdullahkureshi/agentgate/internal/config"
 	"github.com/abdullahkureshi/agentgate/internal/pipeline"
@@ -120,6 +121,32 @@ func TestToolsCall(t *testing.T) {
 		{"deny for another agent", allow, []config.AccessRule{rule("r", "cursor", "*", "*", deny)}, "delete_repo", "", ""},
 		{"first deny is named", deny, []config.AccessRule{noDelete, rule("second", "*", "*", "*", deny)}, "delete_repo", "access.no-delete", ""},
 
+		// Deny rules ignore case, allow rules do not.
+		{"deny, upper case name", allow, []config.AccessRule{rule("d", "*", "*", "push", deny)}, "PUSH", "access.d", `access rule "d" denies tool "PUSH"`},
+		{"deny, upper case pattern", allow, []config.AccessRule{rule("d", "*", "*", "PUSH", deny)}, "push", "access.d", ""},
+		{"deny prefix, case variant", allow, []config.AccessRule{noDelete}, "Delete_Repo", "access.no-delete", ""},
+		{"deny prefix, upper case pattern", allow, []config.AccessRule{rule("d", "*", "*", "DELETE_*", deny)}, "delete_repo", "access.d", ""},
+		{"deny prefix covers itself", allow, []config.AccessRule{noDelete}, "DELETE_", "access.no-delete", ""},
+		{"deny variant over allow all", deny, []config.AccessRule{allowAll, noDelete}, "DELETE_repo", "access.no-delete", ""},
+		{"deny variant over exact allow", deny, []config.AccessRule{rule("a", "*", "*", "Push", allow), rule("d", "*", "*", "push", deny)}, "Push", "access.d", ""},
+		{"deny, Kelvin sign in name", allow, []config.AccessRule{rule("d", "*", "*", "kill", deny)}, "\u212aill", "access.d", `access rule "d" denies tool "\u212aill"`},
+		{"deny, Kelvin sign in pattern", allow, []config.AccessRule{rule("d", "*", "*", "\u212aill", deny)}, "kill", "access.d", ""},
+		{"deny, long s in name", allow, []config.AccessRule{rule("d", "*", "*", "push", deny)}, "pu\u017fh", "access.d", ""},
+		{"deny, long s in pattern", allow, []config.AccessRule{rule("d", "*", "*", "pu\u017fh", deny)}, "PUSH", "access.d", ""},
+		{"deny prefix, Kelvin sign in name", allow, []config.AccessRule{rule("d", "*", "*", "disk_*", deny)}, "dis\u212a_wipe", "access.d", ""},
+		{"deny prefix, Kelvin sign in pattern", allow, []config.AccessRule{rule("d", "*", "*", "dis\u212a*", deny)}, "disk", "access.d", ""},
+		{"deny prefix, long s in name", allow, []config.AccessRule{rule("d", "*", "*", "secret*", deny)}, "\u017fecret", "access.d", ""},
+		{"deny prefix, long s in pattern", allow, []config.AccessRule{rule("d", "*", "*", "\u017fecret*", deny)}, "Secrets", "access.d", ""},
+		{"deny, Greek sigmas", allow, []config.AccessRule{rule("d", "*", "*", "\u03c3*", deny)}, "\u03c2x", "access.d", ""},
+		{"deny, longer name", allow, []config.AccessRule{rule("d", "*", "*", "push", deny)}, "PUSHES", "", ""},
+		{"deny prefix, shorter name", allow, []config.AccessRule{noDelete}, "DELETE", "", ""},
+		{"deny, other letter", allow, []config.AccessRule{rule("d", "*", "*", "kill", deny)}, "\u043aill", "", ""}, // Cyrillic
+		{"deny, agent case", allow, []config.AccessRule{rule("d", "Claude", "*", "push", deny)}, "push", "", ""},
+		{"allow prefix, case variant", deny, []config.AccessRule{allowRead}, "Get_issue", unlisted, ""},
+		{"allow, Kelvin sign", deny, []config.AccessRule{rule("a", "*", "*", "kill k*", allow)}, "\u212aill", unlisted, ""},
+		{"allow prefix, long s", deny, []config.AccessRule{rule("a", "*", "*", "push s*", allow)}, "\u017fet", unlisted, ""},
+		{"allow exact, long s", deny, []config.AccessRule{rule("a", "*", "*", "push", allow)}, "pu\u017fh", unlisted, ""},
+
 		// Names that no rule can hold are denied, whatever else is allowed.
 		{"empty", allow, []config.AccessRule{allowAll}, "", ruleInvalidName, `invalid tool name "" (tools.invalid_name)`},
 		{"line break", allow, []config.AccessRule{allowAll, noDelete}, "x\ndelete_repo", ruleInvalidName, `invalid tool name "x\ndelete_repo" (tools.invalid_name)`},
@@ -152,12 +179,42 @@ func TestLongToolNameIsCut(t *testing.T) {
 	}
 }
 
+// matchFold is the definition of a deny pattern, by characters: folding can
+// change the number of bytes.
+func matchFold(pattern, name string) bool {
+	prefix, ok := strings.CutSuffix(pattern, "*")
+	if n, r := len([]rune(prefix)), []rune(name); ok && len(r) > n {
+		name = string(r[:n])
+	}
+	return strings.EqualFold(prefix, name)
+}
+
+// TestFold compares fold with strings.EqualFold for every character that has a
+// case variant.
+func TestFold(t *testing.T) {
+	variants := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			variants++
+			if a, b := string(r), string(f); !strings.EqualFold(a, b) || fold(a) != fold(b) {
+				t.Errorf("%q and %q: folded %q and %q", a, b, fold(a), fold(b))
+			}
+		}
+		if s := string(r); !strings.EqualFold(s, fold(s)) {
+			t.Errorf("%q folds to %q", s, fold(s))
+		}
+	}
+	if variants < 2000 {
+		t.Errorf("only %d variants", variants)
+	}
+}
+
 // TestDenyWinsInAnyOrder compares random rule lists with the definition: deny
 // when any matching rule denies, else allow when any allows, else the default.
 func TestDenyWinsInAnyOrder(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
-	patterns := []string{"*", "a*", "ab*", "a", "ab", "b", "b*"}
-	names := []string{"a", "ab", "abc", "b", "c"}
+	patterns := []string{"*", "a*", "ab*", "a", "ab", "b", "b*", "A*", "aB", "AB*"}
+	names := []string{"a", "ab", "abc", "b", "c", "A", "aB", "ABc"}
 	pick := func() []string { return []string{patterns[rng.IntN(len(patterns))]} }
 	denied, allowed := 0, 0
 	for range 3000 {
@@ -174,11 +231,15 @@ func TestDenyWinsInAnyOrder(t *testing.T) {
 			usable := false
 			// "zzz" stands for any name that only "*" and the default cover;
 			// the others show what is left of a prefix.
-			for _, tool := range append([]string{"zzz", "azzz", "abzzz", "bzzz"}, names...) {
+			for _, tool := range append([]string{"zzz", "azzz", "abzzz", "bzzz", "Azzz", "ABzzz"}, names...) {
 				anyAllow, anyDeny := access.Default == allow, false
 				for _, r := range access.Rules {
+					match := config.MatchName
+					if r.Action == deny {
+						match = matchFold
+					}
 					if config.MatchName(r.Agents[0], in.Identity.Agent) && config.MatchName(r.Servers[0], in.Server) &&
-						(config.MatchName(r.Tools[0], tool) || config.MatchName(r.Tools[1], tool)) {
+						(match(r.Tools[0], tool) || match(r.Tools[1], tool)) {
 						anyAllow = anyAllow || r.Action == allow
 						anyDeny = anyDeny || r.Action == deny
 					}
@@ -227,6 +288,12 @@ func TestToolsList(t *testing.T) {
 		{"all denied", get(allow, rule("stop", "claude", "*", "*", deny)), "access.stop", ""},
 		{"allowed tool is denied", get(deny, rule("a", "*", "*", "get_a", allow), rule("d", "*", "*", "get_*", deny)), "tools.unlisted", ""},
 		{"allowed prefix is denied", get(deny, rule("a", "*", "*", "get_a*", allow), rule("d", "*", "*", "get_*", deny)), "tools.unlisted", ""},
+		{"allowed tool is denied, case variant", get(deny, rule("a", "*", "*", "Get_a", allow), rule("d", "*", "*", "get_a", deny)), "tools.unlisted", ""},
+		{"allowed prefix is denied, case variant", get(deny, rule("a", "*", "*", "Tas\u212a_a*", allow), rule("d", "*", "*", "task_*", deny)), "tools.unlisted", ""},
+		{"deny ignores case", get(allow, rule("d", "*", "*", "DELETE_* Read_File", deny)), "tools.hidden",
+			`{"tools":[{"name":"get_a","inputSchema":{}}],"nextCursor":"c","ttlMs":5}`},
+		{"allow is exact", get(deny, rule("a", "*", "*", "Read_file get_*", allow)), "tools.hidden",
+			`{"tools":[{"name":"get_a","inputSchema":{}}],"nextCursor":"c","ttlMs":5}`},
 		{"some allowed", get(deny, rule("a", "claude", "fs", "read_file get_*", allow)), "tools.hidden",
 			`{"tools":[{"name":"read_file","inputSchema":{"type":"object"}, "x": 1.0},{"name":"get_a","inputSchema":{}}],"nextCursor":"c","ttlMs":5}`},
 		{"prefix wider than the deny", get(deny, rule("a", "*", "*", "get_*", allow), rule("d", "*", "*", "get_a*", deny)), "tools.hidden",
@@ -246,6 +313,20 @@ func TestToolsList(t *testing.T) {
 	const clean = `{ "tools" : [ {"name":"a","inputSchema":{}} ] }`
 	if r := run(t, pipeline.ModeEnforce, all, "tools/list", "", clean); string(r.out.Result) != clean || r.out.Decision.Verdict != pipeline.VerdictAllow {
 		t.Errorf("nothing to hide, but %v, %s", r.out, r.out.Result)
+	}
+}
+
+// TestToolsListHidesCaseVariants: every variant of a denied name is hidden,
+// also when a rule allows one of them by name.
+func TestToolsListHidesCaseVariants(t *testing.T) {
+	a := accessList(t, config.Access{Default: allow, Rules: []config.AccessRule{
+		rule("a", "*", "*", "Kill", allow), rule("d", "*", "*", "kill push_*", deny),
+	}})
+	const list = `{"tools":[{"name":"kill","inputSchema":{}},{"name":"Kill","inputSchema":{}},{"name":"\u212aill","inputSchema":{}},` +
+		`{"name":"PUSH_x","inputSchema":{}},{"name":"pu\u017fh_x","inputSchema":{}},{"name":"skill","inputSchema":{}}]}`
+	r := run(t, pipeline.ModeEnforce, a, "tools/list", "", list)
+	if want := `{"tools":[{"name":"skill","inputSchema":{}}]}`; string(r.out.Result) != want {
+		t.Errorf("%v, result %s, want %s", r.out, r.out.Result, want)
 	}
 }
 

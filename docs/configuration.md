@@ -103,7 +103,7 @@ How to add an agent and rotate its key: [Agents and access](agents-and-access.md
 | `rules[].id` | string | required | Same characters as an agent name, up to 64. Cross-field: unique. The agent sees it when the rule denies a call. |
 | `rules[].agents` | list of patterns | required, at least one | Cross-field: each entry except `*` matches an agent, so that a typo cannot switch a deny rule off. |
 | `rules[].servers` | list of patterns | required, at least one | Cross-field: each entry except `*` matches the name of an upstream. |
-| `rules[].tools` | list of patterns | required, at least one | Case-sensitive. No spaces, control or invisible characters. |
+| `rules[].tools` | list of patterns | required, at least one | Case-sensitive in an `allow` rule; a `deny` rule ignores case ([why](agents-and-access.md#upper-and-lower-case)). No spaces, control or invisible characters. |
 | `rules[].action` | `allow` \| `deny` | required | A deny always wins, whatever the order. |
 
 A pattern is an exact name, a prefix with one `*` at the end, or `*`.

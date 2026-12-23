@@ -330,10 +330,11 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 
 ## 2026-12-24 | T-08 | Tool allow and deny list
 
-- **Decision:** `access` has a default (`deny`) and rules with an ID, agents, servers, tools and an action. Patterns are exact names, a prefix with `*` at the end, or `*`. A deny rule always wins. All lists are required. An agent or server entry that matches nothing configured is an error. Tool names are compared exactly, as MCP does. A name that no rule can hold (empty, or with spaces, `*`, control or invisible characters) is denied even when everything else is allowed. `tools/list` is allowed when at least one tool of the server is left for the agent.
-- **Reason:** without an order there is no rule that shadows another one by accident, and without regular expressions there are no patterns that match more than they seem to. A typo in a deny rule would switch it off without notice.
-- **Known limit:** with `default: allow` or an allow rule for `*`, a case variant of a denied tool is allowed. An MCP server that ignores case would run the denied tool. The gateway warns about both settings at startup.
-- **Alternatives:** first match wins (the order becomes part of the policy); deny rules that ignore case (safer with wide allows, but differs from the MCP rule that names are case-sensitive).
+- **Decision:** `access` has a default (`deny`) and rules with an ID, agents, servers, tools and an action. Patterns are exact names, a prefix with `*` at the end, or `*`. A deny rule always wins. All lists are required. An agent or server entry that matches nothing configured is an error. Allow rules compare tool names exactly, as MCP does. Deny rules compare them under Unicode simple case folding, as `strings.EqualFold` does, also the part before a trailing `*`. `tools/list` follows the same rule. A name that no rule can hold (empty, or with spaces, `*`, control or invisible characters) is denied even when everything else is allowed. `tools/list` is allowed when at least one tool of the server is left for the agent.
+- **Reason:** without an order there is no rule that shadows another one by accident, and without regular expressions there are no patterns that match more than they seem to. A typo in a deny rule would switch it off without notice. An MCP server that ignores case would run a denied tool under another spelling when `default: allow` or an allow rule for `*` lets that spelling through; each side of the comparison therefore errs towards deny.
+- **Consequence:** when a server has two tools whose names differ only by case, a deny rule for one denies both.
+- **Not covered:** variants outside simple case folding, such as `ß` and `ss`, or the dotless `ı`, which some upper case conversions turn into `I`. `default: deny` without wide allow rules denies them.
+- **Alternatives:** first match wins (the order becomes part of the policy); exact deny rules (they follow the MCP rule that names are case-sensitive, but trust every server to do so too); allow rules that ignore case (they would allow tools that nobody listed).
 
 ## 2026-12-24 | T-08 | Denied tools are removed from `tools/list`
 

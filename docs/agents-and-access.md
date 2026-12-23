@@ -60,13 +60,21 @@ An entry is one of these:
 
 | Entry | Matches |
 | --- | --- |
-| `get_issue` | exactly this name |
+| `get_issue` | this name |
 | `get_*` | every name that starts with `get_`, and `get_` itself |
 | `*` | every name |
 
 A `*` anywhere else is an error. There are no regular expressions.
 
-**Tool names are compared exactly.** `Delete_repo` is not `delete_repo`. With `default: deny` that is safe: a variant that no rule names is denied. With `default: allow`, or an allow rule for `*`, a variant is allowed, and an MCP server that ignores case may run the tool you wanted to deny. Prefer `default: deny` with a list of allowed tools. The gateway logs a warning at startup for `default: allow` and for each rule that allows `*`.
+### Upper and lower case
+
+**Deny rules ignore the case of tool names, allow rules do not.** A deny rule for `delete_*` also denies `Delete_repo` and `DELETE_REPO`, because an MCP server that ignores case would run the denied tool. An allow rule for `read_file` does not allow `Read_file`. Agent and server names are always case-sensitive.
+
+So if a server has two tools whose names differ only by case, you cannot deny just one of them: a deny rule for one denies both. To allow only one, use `default: deny` and allow that name.
+
+Case variants are the pairs of Unicode simple case folding, for example `K` and the Kelvin sign (U+212A). Other lookalikes, such as a Cyrillic `а`, or `ß` and `ss`, are different names.
+
+Prefer `default: deny` with a list of allowed tools. The gateway logs a warning at startup for `default: allow` and for each rule that allows `*`.
 
 Write the name as the MCP server reports it, without the server name: `push_files`, not `github/push_files`. The configuration check finds agents and servers that do not exist, but it cannot know the tools of a server.
 
@@ -87,6 +95,6 @@ A denied call gets a JSON-RPC error that names the tool and the rule. The audit 
 | `tools.unlisted` | No rule allows the tool, and the default is `deny` |
 | `tools.invalid_name` | No rule can name this tool |
 
-`tools/list` works for an agent that may call at least one tool of the server. Tools that it may not call are removed from the list; the outcome for the audit log is then `redact` with the rule `tools.hidden`. This only helps the agent to plan. The check happens at each call.
+`tools/list` works for an agent that may call at least one tool of the server. Tools that it may not call are removed from the list, by the same matching rules; the outcome for the audit log is then `redact` with the rule `tools.hidden`. This only helps the agent to plan. The check happens at each call.
 
 In shadow mode the access list blocks and hides nothing; the outcome says what enforce mode would do.

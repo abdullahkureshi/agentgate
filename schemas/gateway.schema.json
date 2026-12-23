@@ -141,7 +141,7 @@
           "items": { "type": "string", "pattern": "^([a-z0-9][a-z0-9_-]{0,62})?\\*?$", "minLength": 1 }
         },
         "tools": {
-          "description": "Tool names as the MCP server reports them, case-sensitive.",
+          "description": "Tool names as the MCP server reports them. Allow rules are case-sensitive, deny rules ignore case.",
           "type": "array",
           "minItems": 1,
           "items": { "type": "string", "pattern": "^[^\\s*]*\\*?$", "minLength": 1 }

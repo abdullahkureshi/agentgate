@@ -44,7 +44,8 @@ type Access struct {
 }
 
 // AccessRule applies to a call when one entry of each list matches. The
-// entries are patterns, see MatchName.
+// entries are patterns, see MatchName. For Tools of a deny rule, the evaluator
+// ignores case.
 type AccessRule struct {
 	ID      string   `json:"id"` // unique; shown to the agent when the rule denies a call
 	Agents  []string `json:"agents"`

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/abdullahkureshi/agentgate/internal/config"
 	"github.com/abdullahkureshi/agentgate/internal/pipeline"
@@ -27,10 +28,11 @@ const maxShownTool = 128
 
 // AccessList is the Evaluator for the access section of gateway.yaml (FR-02). A
 // deny rule wins over every allow rule, whatever the order; a tool that no rule
-// names gets the default. It is immutable.
+// names gets the default. Deny rules ignore the case of tool names, because an
+// MCP server may do so too; allow rules are exact. It is immutable.
 type AccessList struct {
 	allowByDefault bool
-	rules          []config.AccessRule
+	rules          []config.AccessRule // the tools of deny rules are folded
 }
 
 // NewAccessList checks the rules and logs a warning for each setting that
@@ -67,6 +69,11 @@ func NewAccessList(access config.Access, logger *slog.Logger) (*AccessList, erro
 			open = append(open, r.ID)
 		}
 		r.Agents, r.Servers, r.Tools = slices.Clone(r.Agents), slices.Clone(r.Servers), slices.Clone(r.Tools)
+		if r.Action == config.ActionDeny {
+			for i, p := range r.Tools {
+				r.Tools[i] = fold(p)
+			}
+		}
 		a.rules = append(a.rules, r)
 	}
 	if a.allowByDefault {
@@ -88,14 +95,17 @@ func (a *AccessList) Evaluate(_ context.Context, in Input) (pipeline.Decision, e
 		return pipeline.Deny(ruleInvalidName, "invalid tool name "+shown(in.Tool)+" ("+ruleInvalidName+")"), nil
 	}
 	allowed := a.allowByDefault
+	folded := fold(in.Tool)
 	for _, r := range a.rules {
-		if !applies(r, in) || !matches(r.Tools, in.Tool) {
-			continue
+		switch {
+		case !applies(r, in):
+		case r.Action == config.ActionDeny:
+			if matches(r.Tools, folded) {
+				return denied(r, "tool "+shown(in.Tool)), nil
+			}
+		case matches(r.Tools, in.Tool):
+			allowed = true
 		}
-		if r.Action == config.ActionDeny {
-			return denied(r, "tool "+shown(in.Tool)), nil
-		}
-		allowed = true
 	}
 	if !allowed {
 		return pipeline.Deny(ruleUnlisted, "no access rule allows tool "+shown(in.Tool)+" for this agent ("+ruleUnlisted+")"), nil
@@ -126,6 +136,7 @@ func (a *AccessList) list(in Input) pipeline.Decision {
 		}
 	}
 	for _, p := range allow {
+		p = fold(p)
 		covered := slices.ContainsFunc(deny, func(r config.AccessRule) bool {
 			return slices.ContainsFunc(r.Tools, func(d string) bool { return covers(d, p) })
 		})
@@ -143,6 +154,19 @@ func applies(r config.AccessRule, in Input) bool {
 
 func matches(patterns []string, name string) bool {
 	return slices.ContainsFunc(patterns, func(p string) bool { return config.MatchName(p, name) })
+}
+
+// fold maps names that differ only by case, as strings.EqualFold defines it, to
+// the same string. Comparing folded strings is also right for a prefix, where
+// variants can differ in length: the Kelvin sign has three bytes, k has one.
+func fold(name string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, name)
 }
 
 // covers reports whether pattern d matches every name that pattern p matches.
