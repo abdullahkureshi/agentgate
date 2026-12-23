@@ -95,7 +95,7 @@ func TestNothingSecretIsPrinted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secrets := []string{key, key[4:24], hash, string(raw), hex.EncodeToString([]byte(key)), strings.Trim(fmt.Sprint(raw), "[]")}
+	secrets := []string{key, key[4:24], hash, string(raw), hex.EncodeToString([]byte(key)), strings.Trim(fmt.Sprintf("%d", raw), "[]")}
 	for _, presented := range []string{key, key + "x", hash} {
 		var all bytes.Buffer
 		log := slog.New(slog.NewJSONHandler(&all, &slog.HandlerOptions{Level: slog.LevelDebug}))
