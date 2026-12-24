@@ -15,6 +15,8 @@
 // http". Structural problems (schema) are reported first; the cross-field
 // checks run only on a document that matches the schema.
 //
+// [LoadStdio] does the same for a gateway process that serves one stdio upstream.
+//
 // # Secrets
 //
 // Secrets are never written in gateway.yaml. A secret field holds exactly one
@@ -22,6 +24,7 @@
 // variable's value. The secret fields are:
 //
 //   - upstreams[].token
+//   - upstreams[].env, every value
 //   - approvals.webhook_url
 //   - approvals.signing_secret
 //

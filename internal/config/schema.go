@@ -85,8 +85,13 @@ func schemaProblems(err error) []FieldError {
 		}
 		if len(e.Causes) == 0 {
 			reason := describe(e.ErrorKind)
-			if _, unknown := e.ErrorKind.(*kind.AdditionalProperties); unknown && isAgent(e.InstanceLocation) {
-				reason += "; an agent has only name, groups and key_sha256, and the key itself is never written here"
+			if k, unknown := e.ErrorKind.(*kind.AdditionalProperties); unknown {
+				switch {
+				case isAgent(e.InstanceLocation):
+					reason += "; an agent has only name, groups and key_sha256, and the key itself is never written here"
+				case isEnv(e.InstanceLocation):
+					reason = "invalid variable name " + describeKeys(k.Properties)
+				}
 			}
 			out = append(out, FieldError{Path: formatPath(e.InstanceLocation), Reason: reason})
 			return
@@ -98,6 +103,9 @@ func schemaProblems(err error) []FieldError {
 	walk(verr)
 	return out
 }
+
+// isEnv reports whether path is the env map of an upstream.
+func isEnv(path []string) bool { return len(path) == 3 && path[0] == "upstreams" && path[2] == "env" }
 
 // describe turns a schema error into a reason. Values from the document are
 // never included, because a misplaced secret could be one of them; the
@@ -128,6 +136,8 @@ func describe(k jsonschema.ErrorKind) string {
 		return fmt.Sprintf("must have at least %d item(s)", k.Want)
 	case *kind.MinProperties:
 		return fmt.Sprintf("must have at least %d field(s)", k.Want)
+	case *kind.MaxProperties:
+		return fmt.Sprintf("must have at most %d field(s)", k.Want)
 	case *kind.MinLength:
 		return "must not be empty"
 	case *kind.UniqueItems:

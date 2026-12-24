@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -14,10 +15,11 @@ import (
 )
 
 // secretFields lists the secret fields as path patterns; "*" matches any
-// array index. Keep in sync with expandSecrets, doc.go, the schema
+// array index or map key. Keep in sync with expandSecrets, doc.go, the schema
 // ($defs/secretRef) and docs/configuration.md.
 var secretFields = [][]string{
 	{"upstreams", "*", "token"},
+	{"upstreams", "*", "env", "*"},
 	{"approvals", "webhook_url"},
 	{"approvals", "signing_secret"},
 }
@@ -63,7 +65,7 @@ func checkStrings(v any, path []string, errs *errorList) {
 		}
 	case string:
 		if strings.Contains(v, "${") && !isSecretField(path) {
-			errs.add(path, "environment references (${...}) are allowed only in secret fields (upstreams[].token, approvals.webhook_url, approvals.signing_secret)")
+			errs.add(path, "environment references (${...}) are allowed only in secret fields (upstreams[].token, upstreams[].env, approvals.webhook_url, approvals.signing_secret)")
 		}
 		if holdsAgentKey(v) {
 			errs.add(path, inlineAgentKey)
@@ -141,6 +143,12 @@ func validateUpstreams(ups []Upstream, errs *errorList) {
 			if len(u.Command) > 0 {
 				errs.add(at("command"), "not allowed when transport is http; use url")
 			}
+			if u.Env != nil {
+				errs.add(at("env"), "not allowed when transport is http")
+			}
+			if u.Cwd != "" {
+				errs.add(at("cwd"), "not allowed when transport is http")
+			}
 		case TransportStdio:
 			if len(u.Command) == 0 {
 				errs.add(at("command"), "required when transport is stdio")
@@ -149,12 +157,37 @@ func validateUpstreams(ups []Upstream, errs *errorList) {
 				errs.add(at("url"), "not allowed when transport is stdio; use command")
 			}
 			if u.Token.IsSet() {
-				errs.add(at("token"), "not allowed when transport is stdio")
+				errs.add(at("token"), "not allowed when transport is stdio; use env")
+			}
+			validateEnv(u.Env, at("env"), errs)
+			if u.Cwd != "" && (!isAbsolute(u.Cwd) || strings.ContainsFunc(u.Cwd, unicode.IsControl)) {
+				errs.add(at("cwd"), "must be an absolute path without control characters")
 			}
 		default:
 			errs.add(at("transport"), `must be "http" or "stdio"`)
 		}
 	}
+}
+
+// validateEnv checks the variables for an MCP server. The schema has checked
+// the form of the names.
+func validateEnv(env map[string]Secret, path []string, errs *errorList) {
+	names := slices.Sorted(maps.Keys(env))
+	for i, name := range names {
+		if slices.ContainsFunc(names[:i], func(other string) bool { return strings.EqualFold(other, name) }) {
+			// Windows would keep one of the two.
+			errs.add(path, "two variables have names that differ only in case")
+		}
+		if env[name].Env() == AgentKeyVariable {
+			errs.add(append(path, name), "must not pass the agent key ("+AgentKeyVariable+") to an MCP server")
+		}
+	}
+}
+
+// isAbsolute reports whether p is an absolute path on Unix or on Windows, so that
+// a file can be checked on another system than the one it is for.
+func isAbsolute(p string) bool {
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\\`) || isDrivePath(p)
 }
 
 func validateUpstreamURL(raw string, path []string, errs *errorList) {
@@ -337,12 +370,22 @@ func validateAudit(a *Audit, errs *errorList) {
 		errs.add([]string{"audit", "file"}, `required when audit.sinks includes "file"`)
 	case !hasFile && a.File != nil:
 		errs.add([]string{"audit", "file"}, `not allowed when audit.sinks does not include "file"`)
-	case a.File != nil && (strings.TrimSpace(a.File.Path) == "" || strings.ContainsFunc(a.File.Path, unicode.IsControl)):
+	case a.File == nil:
+	case (a.File.Path == "") == (a.File.Dir == ""):
+		errs.add([]string{"audit", "file"}, "must have exactly one of path and dir")
+	case isBlankPath(a.File.Path):
 		errs.add([]string{"audit", "file", "path"}, "must not be blank or have control characters")
+	case isBlankPath(a.File.Dir):
+		errs.add([]string{"audit", "file", "dir"}, "must not be blank or have control characters")
 	}
 	if a.LogPayloads {
 		errs.add([]string{"audit", "log_payloads"}, "is not supported yet: payloads are never written to the audit log; remove it or set it to false")
 	}
+}
+
+// isBlankPath reports whether p is set but blank, or has control characters.
+func isBlankPath(p string) bool {
+	return p != "" && (strings.TrimSpace(p) == "" || strings.ContainsFunc(p, unicode.IsControl))
 }
 
 // validateFailOpen applies ADR-003: when enabled, a reason and an expiry at

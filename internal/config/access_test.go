@@ -4,7 +4,9 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -199,6 +201,40 @@ func TestAgentKeyInRawFile(t *testing.T) {
 
 	// The prefix alone, as in documentation, is no key.
 	checkLoad(t, minimal+"# keys start with agk_ and are never written here: agk_...\n", "", "")
+}
+
+// TestEscapedMemberNameHoldsKey: a member name written with escapes shows no key
+// in the raw text, so only the decoded name gives it away. The error must say so
+// without the name.
+func TestEscapedMemberNameHoldsKey(t *testing.T) {
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		t.Fatal(err)
+	}
+	key := AgentKeyPrefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random))
+	name := `"\x61` + key[1:] + `"`
+	hash := quoted(hashOf("x"))
+	for _, c := range []struct{ name, content, at string }{
+		{"root", minimal + name + ": x\n", "(root)"},
+		{"agent", minimal + "agents: [ { name: a, " + name + ": x, key_sha256: [" + hash + "] } ]\n", "agents[0]"},
+		{"limit", minimal + "limits: { per_agent: { " + name + ": { calls_per_minute: 1 } } }\n", "limits.per_agent"},
+		{"audit", minimal + "audit: { " + name + ": x }\n", "audit"},
+		{"variable", strings.TrimSpace(minimal) + "\n    env: { " + name + ": '${TOK}' }\n", "upstreams[0].env"},
+		{"duplicate", minimal + name + ": x\n" + name + ": y\n", "[name not shown]"},
+	} {
+		if strings.Contains(c.content, key[:8]) {
+			t.Fatalf("%s: the raw text shows the key", c.name)
+		}
+		_, err := testLoader(map[string]string{"TOK": "x"}).parse("gateway.yaml", []byte(c.content))
+		msg := mustValidationError(t, err).Error()
+		// A duplicate key stops the first pass before names are looked at.
+		if c.name != "duplicate" && !strings.Contains(msg, "\n  "+c.at+": "+inlineAgentKey) {
+			t.Errorf("%s: no agent key found at %s:\n%s", c.name, c.at, msg)
+		}
+		if strings.Contains(msg, key[4:20]) || strings.Contains(msg, key[len(key)-16:]) {
+			t.Errorf("%s: the error repeats the key", c.name)
+		}
+	}
 }
 
 func TestKeyHashNeverPrinted(t *testing.T) {
