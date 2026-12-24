@@ -8,3 +8,4 @@ One line per finished task: `YYYY-MM-DD | T-xx | DONE | <PR link> | <one-line su
 2026-12-21 | T-03 | DONE | https://github.com/abdullahkureshi/agentgate/pull/3 | Configuration loading and validation
 2026-12-24 | T-04 | DONE | https://github.com/abdullahkureshi/agentgate/pull/5 | Interceptor pipeline, decision model and MCP message mapping
 2026-12-24 | T-08 | DONE | https://github.com/abdullahkureshi/agentgate/pull/6 | Static agent keys and tool allow/deny rules
+2026-12-25 | T-07 | DONE | https://github.com/abdullahkureshi/agentgate/pull/7 | Hash-chained audit log and agentgate audit verify
