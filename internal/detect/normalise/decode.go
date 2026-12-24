@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package normalise
+
+import (
+	"bytes"
+	"encoding/json"
+	"html"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+// maxEntityName is longer than every name that package html knows.
+const maxEntityName = 40
+
+// isJSON reports whether the whole text is a JSON object or array.
+func isJSON(b []byte) bool {
+	t := bytes.Trim(b, " \t\r\n")
+	return len(t) > 1 && (t[0] == '{' || t[0] == '[') && json.Valid(t)
+}
+
+// appendJSONUnescaped replaces the escapes in valid JSON. Line breaks stay line
+// breaks, because some rules look at the start of a line.
+func appendJSONUnescaped(dst, src []byte) []byte {
+	for {
+		i := bytes.IndexByte(src, '\\')
+		if i < 0 {
+			return append(dst, src...)
+		}
+		dst = append(dst, src[:i]...)
+		c := src[i+1]
+		src = src[i+2:]
+		switch c {
+		case 'n', 'r':
+			dst = append(dst, '\n')
+		case 't', 'b', 'f':
+			dst = append(dst, ' ')
+		case 'u':
+			r := hex4(src)
+			src = src[4:]
+			if utf16.IsSurrogate(r) {
+				var low rune
+				if len(src) >= 6 && src[0] == '\\' && src[1] == 'u' {
+					low = hex4(src[2:])
+				}
+				if r = utf16.DecodeRune(r, low); r != unicode.ReplacementChar {
+					src = src[6:]
+				}
+			}
+			dst = utf8.AppendRune(dst, r)
+		default: // quote, backslash, slash
+			dst = append(dst, c)
+		}
+	}
+}
+
+// hex4 reads four hex digits that a JSON check has seen.
+func hex4(b []byte) (r rune) {
+	for _, c := range b[:4] {
+		d, _ := hexDigit(c)
+		r = r<<4 | rune(d)
+	}
+	return r
+}
+
+func hexDigit(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case (c|0x20) >= 'a' && (c|0x20) <= 'f':
+		return (c | 0x20) - 'a' + 10, true
+	}
+	return 0, false
+}
+
+// appendEntities decodes HTML entities that end with a semicolon.
+func appendEntities(dst, src []byte) (out []byte, changed bool) {
+	for {
+		i := bytes.IndexByte(src, '&')
+		if i < 0 {
+			return append(dst, src...), changed
+		}
+		dst = append(dst, src[:i]...)
+		src = src[i:]
+		text, size := entity(src)
+		if size == 0 {
+			dst = append(dst, '&')
+			src = src[1:]
+			continue
+		}
+		dst = append(dst, text...)
+		src = src[size:]
+		changed = true
+	}
+}
+
+// entity decodes the entity at the start of b. size is 0 when there is none.
+func entity(b []byte) (text string, size int) {
+	if len(b) > 2 && b[1] == '#' {
+		return numericEntity(b)
+	}
+	n := 1
+	for n < len(b) && n <= maxEntityName && (isASCIILetter(b[n]) || (b[n] >= '0' && b[n] <= '9')) {
+		n++
+	}
+	if n == 1 || n >= len(b) || b[n] != ';' {
+		return "", 0
+	}
+	name := string(b[:n+1])
+	switch name {
+	case "&amp;":
+		return "&", len(name)
+	case "&lt;":
+		return "<", len(name)
+	case "&gt;":
+		return ">", len(name)
+	case "&semi;":
+		return ";", len(name)
+	}
+	// UnescapeString also decodes a known name in front of other letters, as in
+	// "&notit;". The semicolon is then left over.
+	text = html.UnescapeString(name)
+	if text[len(text)-1] == ';' {
+		return "", 0
+	}
+	return text, len(name)
+}
+
+func numericEntity(b []byte) (text string, size int) {
+	i, base := 2, 10
+	if b[2]|0x20 == 'x' {
+		i, base = 3, 16
+	}
+	start, value := i, 0
+	for ; i < len(b); i++ {
+		d, ok := hexDigit(b[i])
+		if !ok || int(d) >= base {
+			break
+		}
+		if value <= unicode.MaxRune { // more digits cannot make it valid again
+			value = value*base + int(d)
+		}
+	}
+	if i == start || i >= len(b) || b[i] != ';' {
+		return "", 0
+	}
+	if value >= 0x80 && value <= 0x9F { // HTML reads these as Windows-1252
+		const digits = "0123456789abcdef"
+		return html.UnescapeString("&#x" + string([]byte{digits[value>>4], digits[value&15]}) + ";"), i + 1
+	}
+	if value == 0 || value > unicode.MaxRune {
+		value = unicode.ReplacementChar
+	}
+	return string(rune(value)), i + 1
+}
+
+// appendPercent decodes percent escapes that give valid UTF-8 and keeps the
+// others, so that one stray %FF does not protect the escapes next to it.
+func appendPercent(dst, src []byte) (out []byte, changed bool) {
+	for {
+		i := bytes.IndexByte(src, '%')
+		if i < 0 {
+			return append(dst, src...), changed
+		}
+		dst = append(dst, src[:i]...)
+		src = src[i:]
+		var raw [utf8.UTFMax]byte
+		n := 0
+		for n < len(raw) {
+			c, ok := percentByte(src[n*3:])
+			if !ok {
+				break
+			}
+			raw[n] = c
+			n++
+		}
+		r, size := utf8.DecodeRune(raw[:n])
+		if n == 0 || (r == utf8.RuneError && size == 1) {
+			dst = append(dst, '%')
+			src = src[1:]
+			continue
+		}
+		dst = append(dst, raw[:size]...)
+		src = src[size*3:]
+		changed = true
+	}
+}
+
+func percentByte(b []byte) (byte, bool) {
+	if len(b) < 3 || b[0] != '%' {
+		return 0, false
+	}
+	hi, ok1 := hexDigit(b[1])
+	lo, ok2 := hexDigit(b[2])
+	return hi<<4 | lo, ok1 && ok2
+}
+
+// appendWithoutCSI removes terminal control sequences: ESC [, up to 32 parameter
+// bytes and a final byte.
+func appendWithoutCSI(dst, src []byte) []byte {
+	const maxParams = 32
+	for {
+		i := bytes.Index(src, []byte("\x1b["))
+		if i < 0 {
+			return append(dst, src...)
+		}
+		dst = append(dst, src[:i]...)
+		end := i + 2
+		for end < len(src) && end < i+2+maxParams && src[end] >= 0x20 && src[end] <= 0x3F {
+			end++
+		}
+		if end < len(src) && src[end] >= 0x40 && src[end] <= 0x7E {
+			end++
+		} else { // not a sequence; the strip step drops the ESC
+			dst = append(dst, src[i:i+2]...)
+			end = i + 2
+		}
+		src = src[end:]
+	}
+}
