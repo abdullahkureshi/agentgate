@@ -909,7 +909,7 @@ func TestIDFromToken(t *testing.T) {
 		}
 	}
 	for _, tok := range []string{"", "null", "1.0", "1e2", "-0", "{}", "[1]", "true", `"a`, "123456789012345678901", " 1"} {
-		if id, ok := IDFromToken([]byte(tok)); ok && tok != " 1" || !ok && !id.IsAbsent() {
+		if id, ok := IDFromToken([]byte(tok)); ok || !id.IsAbsent() {
 			t.Errorf("IDFromToken(%q) = %v, %t", tok, id, ok)
 		}
 	}
