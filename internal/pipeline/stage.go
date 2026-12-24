@@ -98,8 +98,10 @@ type Recorder interface {
 
 // PrimaryRecorder is a Recorder whose write is required for every call: the
 // primary audit sink (ADR-003). Primary recorders run before all other
-// recorders, and the pipeline calls Ready before forwarding. Ready must not do
-// I/O per call; it reports the sink's last known health.
+// recorders, and the pipeline calls Ready before forwarding. Ready runs for
+// every call: it reports the sink's last known health and must not write or do
+// anything that can block for long. Looking up the path of a local file is
+// allowed.
 type PrimaryRecorder interface {
 	Recorder
 	Ready(ctx context.Context) error

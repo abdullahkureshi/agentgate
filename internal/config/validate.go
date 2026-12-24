@@ -98,11 +98,7 @@ func validateSemantics(c *Config, now time.Time, errs *errorList) {
 				c.Approvals.TimeoutSeconds))
 		}
 	}
-	// Without a primary sink the pipeline refuses to start (ADR-004). T-07
-	// extends this check when it adds the file sink.
-	if !slices.Contains(c.Audit.Sinks, DefaultAuditSink) {
-		errs.add([]string{"audit", "sinks"}, `must include "stdout", the primary audit sink; the other sinks only export events`)
-	}
+	validateAudit(&c.Audit, errs)
 	validateFailOpen(c.FailOpen, now, errs)
 }
 
@@ -326,6 +322,26 @@ func validateDetectors(d *Detectors, errs *errorList) {
 		default:
 			errs.add([]string{"detectors", a.name, "action"}, `must be "allow", "redact" or "deny"`)
 		}
+	}
+}
+
+// validateAudit checks that calls can be recorded: without a primary sink the
+// pipeline refuses to start (ADR-004).
+func validateAudit(a *Audit, errs *errorList) {
+	hasFile := slices.Contains(a.Sinks, AuditSinkFile)
+	if !hasFile && !slices.Contains(a.Sinks, AuditSinkStdout) {
+		errs.add([]string{"audit", "sinks"}, `must include a primary audit sink, "stdout" or "file"; the other sinks only export events`)
+	}
+	switch {
+	case hasFile && a.File == nil:
+		errs.add([]string{"audit", "file"}, `required when audit.sinks includes "file"`)
+	case !hasFile && a.File != nil:
+		errs.add([]string{"audit", "file"}, `not allowed when audit.sinks does not include "file"`)
+	case a.File != nil && (strings.TrimSpace(a.File.Path) == "" || strings.ContainsFunc(a.File.Path, unicode.IsControl)):
+		errs.add([]string{"audit", "file", "path"}, "must not be blank or have control characters")
+	}
+	if a.LogPayloads {
+		errs.add([]string{"audit", "log_payloads"}, "is not supported yet: payloads are never written to the audit log; remove it or set it to false")
 	}
 }
 

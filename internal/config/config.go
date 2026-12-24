@@ -35,6 +35,13 @@ const (
 	ActionDeny   Action = "deny"
 )
 
+// Primary audit sinks. At least one is required; every other sink only exports
+// events (ADR-003).
+const (
+	AuditSinkStdout = "stdout"
+	AuditSinkFile   = "file"
+)
+
 // Defaults applied by Load.
 const (
 	DefaultListen               = "127.0.0.1:8443"
@@ -47,7 +54,7 @@ const (
 	DefaultMLTimeout            = 40 * time.Millisecond
 	DefaultApprovalTimeout      = 300 * time.Second
 	DefaultOnTimeout            = "deny"
-	DefaultAuditSink            = "stdout" // also the only primary sink
+	DefaultAuditSink            = AuditSinkStdout
 	MaxFailOpenWindow           = 7 * 24 * time.Hour
 	approvalRequestTimeoutSlack = 60 // seconds added to the approval timeout
 )
@@ -201,11 +208,18 @@ func (a *Approvals) Timeout() time.Duration {
 
 // Audit configures the audit log (FR-04).
 type Audit struct {
-	// Sinks always includes stdout, the primary audit sink. The others are
-	// export sinks (ADR-003).
+	// Sinks always includes a primary audit sink, stdout or file.
 	Sinks []string `json:"sinks"`
-	// LogPayloads writes full payloads to the audit log. Default false.
+	// File is set exactly when Sinks includes file.
+	File *AuditFile `json:"file,omitempty"`
+	// LogPayloads is always false: payloads are never written to the audit log.
 	LogPayloads bool `json:"log_payloads"`
+}
+
+// AuditFile configures the file sink.
+type AuditFile struct {
+	// Path is the file that events are appended to.
+	Path string `json:"path"`
 }
 
 // FailOpen is the emergency switch from ADR-003. It is active only while

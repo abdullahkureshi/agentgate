@@ -28,6 +28,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "key" {
 		return runKey(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "audit" {
+		return runAudit(args[1:], stdout, stderr)
+	}
 
 	flags := flag.NewFlagSet("agentgate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -35,8 +38,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "Usage of agentgate:")
 		flags.PrintDefaults()
-		_, _ = fmt.Fprintln(stderr, "\nCommands:\n  config validate <file>\tcheck a gateway.yaml file and print OK or every problem")
-		_, _ = fmt.Fprintln(stderr, "  key generate\t\tmake an agent key and print it with its hash")
+		_, _ = fmt.Fprintln(stderr, "\nCommands:\n"+
+			"  audit verify <file>\t\tcheck the hash chains of an audit log\n"+
+			"  config validate <file>\tcheck a gateway.yaml file and print OK or every problem\n"+
+			"  key generate\t\t\tmake an agent key and print it with its hash")
 	}
 
 	if err := flags.Parse(args); err != nil {

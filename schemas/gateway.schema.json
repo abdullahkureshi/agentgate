@@ -281,14 +281,27 @@
       "additionalProperties": false,
       "properties": {
         "sinks": {
-          "description": "Must include stdout, the primary audit sink; otlp and syslog only export events. Default [stdout].",
+          "description": "Must include a primary audit sink, stdout or file; otlp and syslog only export events. Default [stdout].",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "enum": ["stdout", "otlp", "syslog"] }
+          "items": { "enum": ["stdout", "file", "otlp", "syslog"] }
+        },
+        "file": {
+          "description": "Settings of the file sink. Required with the sink file, not allowed without it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "description": "File that events are appended to. Its directory must exist.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
         },
         "log_payloads": {
-          "description": "Write full request and result payloads to the audit log. Default false.",
+          "description": "Reserved for payloads in the audit log. Only false is accepted, because this is not supported yet.",
           "type": "boolean"
         }
       }

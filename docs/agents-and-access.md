@@ -95,6 +95,6 @@ A denied call gets a JSON-RPC error that names the tool and the rule. The audit 
 | `tools.unlisted` | No rule allows the tool, and the default is `deny` |
 | `tools.invalid_name` | No rule can name this tool |
 
-`tools/list` works for an agent that may call at least one tool of the server. Tools that it may not call are removed from the list, by the same matching rules; the outcome for the audit log is then `redact`, usually with the rule `tools.hidden`. `tools.hidden` does not mean that content was masked, and it is missing when another check changed the same list first; masked content is in the detections of the audit event. This only helps the agent to plan. The check happens at each call.
+`tools/list` works for an agent that may call at least one tool of the server. Tools that it may not call are removed from the list, by the same matching rules; the audit event then has the decision `redact`, usually with the rule `tools.hidden`. `tools.hidden` does not mean that content was masked, and it is missing when another check changed the same list first; masked content is in the detections of the audit event. This only helps the agent to plan. The check happens at each call.
 
 In shadow mode the access list blocks and hides nothing; the outcome says what enforce mode would do.

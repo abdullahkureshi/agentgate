@@ -8,6 +8,8 @@
 
 > **Amendment note, 2026-12-21 (T-04).** Corrected in place to agree with ADR-004 as amended: the last two sentences of decision 1, the first bullet of decision 4 and "Upstream errors" in decision 6. In the failure table, the policy row now names only a missing bundle; evaluation errors are in the row for call content and policy logic.
 
+> **Amendment note, 2026-12-24 (T-07).** Decision 3: the audit event marks an unavailable optional detector with `detections[].unavailable: true` instead of `detections[].error`, because the error text can hold call content. Decision 2 also covers the audit log: a primary sink that cannot take its first event does not open, so the gateway does not start.
+
 ## Context
 
 A security gateway that lets traffic through when one of its checks breaks is a bypass waiting to be triggered: an attacker who can slow down the policy engine, crash a detector or fill Redis gets unchecked access. The spec therefore requires: *"if the policy engine or a required detector is unavailable, calls are denied. Fail-open is an explicit, logged setting."*
@@ -43,7 +45,7 @@ detectors:
   ml:  { enabled: true, required: false, timeout_ms: 40 }
 ```
 
-An unavailable required detector fails the stage (deny). An unavailable optional detector is recorded on the call (`detections[].error`), counted in `agentgate_detector_errors_total{detector}`, and the stage continues. A detector of either kind that cannot process the call's content denies the call (`detect.unprocessable`), so crafted input cannot switch off an optional detector either. Built-in in-process detectors (normaliser, signatures, secrets) cannot be marked optional.
+An unavailable required detector fails the stage (deny). An unavailable optional detector is recorded on the call (`detections[].unavailable: true` in the audit event), counted in `agentgate_detector_errors_total{detector}`, and the stage continues. A detector of either kind that cannot process the call's content denies the call (`detect.unprocessable`), so crafted input cannot switch off an optional detector either. Built-in in-process detectors (normaliser, signatures, secrets) cannot be marked optional.
 
 **4. Fail-open is an emergency switch with an expiry.** It is off by default and can be set only in `gateway.yaml`, never by policy, an API call or a request:
 
