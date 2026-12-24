@@ -27,6 +27,8 @@ type Options struct {
 // pipeline's default for the events of a call.
 const startTimeout = 2 * time.Second
 
+var errClosed = errors.New("the log is closed")
+
 // Recorder appends events to one sink. It is safe for concurrent use.
 type Recorder struct {
 	name  string
@@ -43,6 +45,7 @@ type Recorder struct {
 	chain   chain
 	torn    bool // the sink ends in a line without its line feed
 
+	closed  atomic.Bool           // set by Close, never reset
 	failure atomic.Pointer[error] // last known health; nil means healthy
 	lost    atomic.Uint64         // events not written since the last written one
 }
@@ -111,8 +114,9 @@ func (r *Recorder) start(version string) error {
 func (r *Recorder) Name() string { return r.name }
 
 // Ready implements pipeline.PrimaryRecorder. It returns the error of the last
-// write, or nil when that one succeeded. For a file it also checks, on Unix,
-// that the path still names it. It writes nothing.
+// write, or nil when that one succeeded. After Close it always returns an error.
+// For a file it also checks, on Unix, that the path still names it; that does
+// not end with ctx when the file system hangs. It writes nothing.
 func (r *Recorder) Ready(context.Context) error {
 	if err := r.checkSink(); err != nil {
 		r.setHealth(err)
@@ -124,7 +128,11 @@ func (r *Recorder) Ready(context.Context) error {
 	return nil
 }
 
+// checkSink reports an error when the sink is closed or no longer is the log.
 func (r *Recorder) checkSink() error {
+	if r.closed.Load() {
+		return fmt.Errorf("audit: %s: %w", r.name, errClosed)
+	}
 	if r.check == nil {
 		return nil
 	}
@@ -134,9 +142,13 @@ func (r *Recorder) checkSink() error {
 	return nil
 }
 
-// Close closes the sink. Later calls of Record fail. The writer of NewStdout
-// stays open.
-func (r *Recorder) Close() error { return r.close() }
+// Close closes the sink for good: from then on Ready and Record fail. The
+// writer of NewStdout stays open, but gets no more events. Let the running calls
+// end before Close, or they are denied without an event.
+func (r *Recorder) Close() error {
+	r.closed.Store(true) // first, so that no call is forwarded while the sink closes
+	return r.close()
+}
 
 // Record implements pipeline.Recorder. It returns nil only when the whole
 // event was handed to the sink. A write that takes longer than ctx allows goes

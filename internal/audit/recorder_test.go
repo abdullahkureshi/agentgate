@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,6 +400,76 @@ func TestSinkIsGone(t *testing.T) {
 	if m := decode(t, callLines(sink.String())[1]); m["events_lost"] != 1.0 {
 		t.Errorf("events_lost = %v, want 1", m["events_lost"])
 	}
+}
+
+// TestClosed: a closed sink is not ready, also directly after Close, and takes
+// no event without saying so. No call is forwarded, and a write that was
+// running during Close does not make the sink ready again.
+func TestClosed(t *testing.T) {
+	sink := &fakeSink{}
+	path := filepath.Join(t.TempDir(), "audit.log")
+	for _, tt := range []struct {
+		name string
+		rec  *Recorder
+		log  func() string
+	}{
+		{"stdout", newTestRecorder(t, sink), sink.String},
+		{"file", openTestFile(t, path), func() string { return readFile(t, path) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newTestPipeline(t, pipeline.Options{}, tt.rec)
+			record(t, tt.rec, "x")
+			if err := tt.rec.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before := tt.log()
+			if err := tt.rec.Ready(context.Background()); !errors.Is(err, errClosed) {
+				t.Errorf("Ready directly after Close = %v", err)
+			}
+			var forwarded atomic.Int64
+			fwd := pipeline.ForwarderFunc(func(context.Context, *pipeline.CallContext) (json.RawMessage, error) {
+				forwarded.Add(1)
+				return json.RawMessage(`{}`), nil
+			})
+			var calls sync.WaitGroup
+			for range 50 {
+				calls.Go(func() {
+					if out := p.Run(context.Background(), testCall("read"), fwd); out.Decision.RuleID != "audit.unavailable" {
+						t.Errorf("decision = %v", out.Decision)
+					}
+				})
+			}
+			calls.Wait()
+			if n := forwarded.Load(); n != 0 {
+				t.Errorf("%d of 50 calls were forwarded", n)
+			}
+			if err := tt.rec.Record(context.Background(), testCall("x"), allowed()); !errors.Is(err, errClosed) {
+				t.Errorf("Record after Close = %v", err)
+			}
+			if tt.log() != before {
+				t.Error("something was written after Close")
+			}
+		})
+	}
+
+	sink = &fakeSink{}
+	rec := newTestRecorder(t, sink)
+	sink.block = make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := rec.Record(ctx, testCall("x"), allowed()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if err := rec.Close(); err != nil {
+		t.Fatal(err)
+	}
+	close(sink.block)
+	rec.writing <- struct{}{} // the write has ended
+	<-rec.writing
+	if err := rec.Ready(context.Background()); !errors.Is(err, errClosed) {
+		t.Errorf("Ready after a write that ended after Close = %v", err)
+	}
+	wantCalls(t, sink.String(), 1, 1)
 }
 
 // TestSinkBreaksLater fixes the limit that docs/audit.md describes: calls that
