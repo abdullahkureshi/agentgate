@@ -287,6 +287,34 @@ func TestBadWriters(t *testing.T) {
 	if rec.Ready(context.Background()) != nil {
 		t.Error("not ready after a good write")
 	}
+
+	// A writer that panics in the middle of an event: the next event starts on
+	// its own line and stays intact.
+	cut := &panickingWriter{}
+	rec = newTestRecorder(t, cut)
+	cut.after = 60
+	if rec.Record(context.Background(), testCall("x"), allowed()) == nil {
+		t.Fatal("a write that panicked was accepted")
+	}
+	cut.after = 0
+	record(t, rec, "x")
+	record(t, rec, "x")
+	wantIncomplete(t, cut.String(), 3, 2)
+}
+
+// panickingWriter writes the first bytes of an event and panics, when after is
+// not 0.
+type panickingWriter struct {
+	bytes.Buffer
+	after int
+}
+
+func (w *panickingWriter) Write(p []byte) (int, error) {
+	if w.after > 0 {
+		_, _ = w.Buffer.Write(p[:w.after])
+		panic(fakeKey)
+	}
+	return w.Buffer.Write(p)
 }
 
 // TestStalledSink: a write that hangs fails its call and the calls after it
