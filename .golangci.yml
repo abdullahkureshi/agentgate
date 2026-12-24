@@ -9,7 +9,8 @@ linters:
     # import and check that lint fails.
     depguard:
       rules:
-        # The longer allow entry wins; external tests import the package itself.
+        # The longer entry wins. External tests import the package itself. Stage
+        # packages may use the JSON parser, but no transport.
         pipeline:
           list-mode: lax
           files:
@@ -23,6 +24,8 @@ linters:
           list-mode: lax
           files:
             - "**/internal/approval/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/audit
               desc: stage packages do not import each other
@@ -38,7 +41,7 @@ linters:
               desc: stage packages do not import each other
             - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
               desc: stage packages do not import each other
-            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
@@ -46,6 +49,8 @@ linters:
           list-mode: lax
           files:
             - "**/internal/audit/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/approval
               desc: stage packages do not import each other
@@ -61,7 +66,7 @@ linters:
               desc: stage packages do not import each other
             - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
               desc: stage packages do not import each other
-            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
@@ -69,6 +74,8 @@ linters:
           list-mode: lax
           files:
             - "**/internal/detect/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/approval
               desc: stage packages do not import each other
@@ -84,7 +91,7 @@ linters:
               desc: stage packages do not import each other
             - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
               desc: stage packages do not import each other
-            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
@@ -92,6 +99,8 @@ linters:
           list-mode: lax
           files:
             - "**/internal/identity/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/approval
               desc: stage packages do not import each other
@@ -107,7 +116,7 @@ linters:
               desc: stage packages do not import each other
             - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
               desc: stage packages do not import each other
-            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
@@ -115,6 +124,8 @@ linters:
           list-mode: lax
           files:
             - "**/internal/pinning/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/approval
               desc: stage packages do not import each other
@@ -130,7 +141,7 @@ linters:
               desc: stage packages do not import each other
             - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
               desc: stage packages do not import each other
-            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
@@ -138,6 +149,8 @@ linters:
           list-mode: lax
           files:
             - "**/internal/policy/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/approval
               desc: stage packages do not import each other
@@ -153,7 +166,7 @@ linters:
               desc: stage packages do not import each other
             - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
               desc: stage packages do not import each other
-            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
@@ -161,6 +174,8 @@ linters:
           list-mode: lax
           files:
             - "**/internal/ratelimit/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/approval
               desc: stage packages do not import each other
@@ -176,7 +191,7 @@ linters:
               desc: stage packages do not import each other
             - pkg: github.com/abdullahkureshi/agentgate/internal/telemetry
               desc: stage packages do not import each other
-            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
@@ -184,6 +199,8 @@ linters:
           list-mode: lax
           files:
             - "**/internal/telemetry/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc
           deny:
             - pkg: github.com/abdullahkureshi/agentgate/internal/approval
               desc: stage packages do not import each other
@@ -199,7 +216,7 @@ linters:
               desc: stage packages do not import each other
             - pkg: github.com/abdullahkureshi/agentgate/internal/ratelimit
               desc: stage packages do not import each other
-            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy$
+            - pkg: github.com/abdullahkureshi/agentgate/internal/proxy
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
