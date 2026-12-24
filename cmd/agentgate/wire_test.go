@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abdullahkureshi/agentgate/internal/audit"
 	"github.com/abdullahkureshi/agentgate/internal/config"
 	"github.com/abdullahkureshi/agentgate/internal/identity"
 	"github.com/abdullahkureshi/agentgate/internal/mcp"
@@ -45,6 +46,8 @@ type gateway struct {
 	sent     []string // what the MCP server got
 }
 
+// newGateway builds the gateway for wireAccess or other sections of gateway.yaml.
+// It writes a real audit log when they have the file sink.
 func newGateway(t *testing.T, mode pipeline.Mode, access string) *gateway {
 	t.Helper()
 	g := &gateway{keys: map[string]string{}}
@@ -68,8 +71,17 @@ func newGateway(t *testing.T, mode pipeline.Mode, access string) *gateway {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recorders := []pipeline.Recorder{&g.audit}
+	if cfg.Audit.File != nil {
+		rec, err := audit.OpenFile(cfg.Audit.File.Path, audit.Options{Mode: mode, Logger: log})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = rec.Close() })
+		recorders = append(recorders, rec)
+	}
 	g.pipeline, err = pipeline.New(pipeline.Options{Mode: mode, Logger: log},
-		[]pipeline.Interceptor{policy.NewFilter(list), policy.NewInterceptor(list), auth}, []pipeline.Recorder{&g.audit})
+		[]pipeline.Interceptor{policy.NewFilter(list), policy.NewInterceptor(list), auth}, recorders)
 	if err != nil {
 		t.Fatal(err)
 	}

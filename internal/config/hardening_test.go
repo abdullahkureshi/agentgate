@@ -386,6 +386,26 @@ func TestAuditFile(t *testing.T) {
 	}
 }
 
+// TestAuditHoldsNoAgentKey: the search for agent keys covers the audit section
+// too, and the key is not repeated.
+func TestAuditHoldsNoAgentKey(t *testing.T) {
+	k := fakeAgentKey
+	for audit, want := range map[string]string{
+		"{ sinks: [file], file: { path: /var/log/" + k + ".log } }": "audit.file.path: holds an agent key",
+		"{ sinks: [file], file: { path: a, " + k + ": 1 } }":        "audit.file",
+		"{ sinks: [" + k + "] }":                                    "audit.sinks[0]: holds an agent key",
+		"{ " + k + ": 1 }":                                          "audit",
+		"{ log_payloads: " + k + " }":                               "audit.log_payloads: holds an agent key",
+		"{ sinks: [stdout] } # " + k:                                "line ",
+	} {
+		_, err := testLoader(nil).parse("gateway.yaml", []byte(minimal+"audit: "+audit+"\n"))
+		msg := mustValidationError(t, err).Error()
+		if !strings.Contains(msg, want) || !strings.Contains(msg, inlineAgentKey) || strings.Contains(msg, k) {
+			t.Errorf("%s:\n%s", strings.ReplaceAll(audit, k, "KEY"), msg)
+		}
+	}
+}
+
 // TestListenStrict: values that only a bind would have rejected.
 func TestListenStrict(t *testing.T) {
 	for listen, want := range map[string]string{
