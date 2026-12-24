@@ -353,6 +353,7 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Decision:** `audit.log_payloads: true` is refused. `false` stays valid.
 - **Reason:** hashing re-encoded JSON makes the result depend on the encoder. A key on the same machine protects little, because whoever can change the log can usually read the key. Payloads need redaction, size limits and a retention rule first; a setting that is accepted without effect would mislead.
 - **Known limit:** an unkeyed chain does not show a rewrite up to its end, a missing end or a missing chain. This holds for every chain in a file. `audit verify` prints the count and the last hash of each chain for a comparison with a copy stored elsewhere, and `--expect-last` checks one hash.
+- **Follow-up:** in shadow mode, a would-be approval or redaction is missing from the event when the forwarded call then fails, because the pipeline merges the failure into the evaluated decision. T-17 must keep the decision from before the forward (`internal/pipeline`), because its shadow report counts these calls.
 - **Alternatives:** HMAC or signed checkpoints (need key management; can be added later); the pod name in `chain_id` (not unique, and puts host names in the log).
 
 ## 2026-12-24 | T-07 | Audit sinks and their failures

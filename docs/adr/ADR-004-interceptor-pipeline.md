@@ -8,7 +8,7 @@
 
 > **Amendment note, 2026-12-21 (T-04).** The text below was corrected in place where [ADR-005](ADR-005-mcp-protocol-eras.md#amendments-to-adr-004) or the entry "Points where the pipeline is stricter than ADR-004" in [DECISIONS.md](../DECISIONS.md) changed a rule or made an example wrong. Changed rules, steps and tests are marked "(amended)"; the types in the code blocks show the amended contract. ADR-005 lists what each rule said before.
 
-> **Amendment note, 2026-12-24 (T-07).** Step 10: the audit event has the evaluated decision in `evaluated`, with its rule and reason, instead of `would_decision`.
+> **Amendment note, 2026-12-24 (T-07).** Step 10: the audit event has the evaluated decision in `evaluated`, with its rule and reason, instead of `would_decision`. `PrimaryRecorder.Ready`: it must not write or block for long, but may look up the path of a local file, because the file sink on Unix has to notice that its file was moved. Before, no I/O at all was allowed.
 
 ## Context
 
@@ -342,8 +342,9 @@ type Recorder interface {
 // PrimaryRecorder is a Recorder whose write is required for every call: the
 // primary audit sink (ADR-003). Primary recorders run before all other
 // recorders, and the pipeline calls Ready before forwarding (Run step 9).
-// Ready must not do I/O per call; it reports the sink's last known health
-// (last write result plus a background probe).
+// Ready runs for every call: it reports the sink's last known health and must
+// not write or do anything that can block for long. Looking up the path of a
+// local file is allowed.
 type PrimaryRecorder interface {
 	Recorder
 	Ready(ctx context.Context) error
@@ -705,4 +706,4 @@ From the task plan's acceptance criteria, plus the rules above:
 | One monolithic `Decide` function | Simple at first, but every later task would edit the same function; no isolation, no parallel development, hard to test stages alone. |
 | Stages communicate through an untyped `map[string]any` | Flexible, but loses type safety and makes the policy input and audit event schema implicit. |
 | Interceptors return a new `CallContext` (immutable style) | Cleaner ownership, but copies arguments and results per stage on the hot path; the redact-through-`Decision.Content` rule gives the important guarantee (single point of payload change) without the copies. |
-| Audit intent record before every forward | Closes the gap between the side effect and the audit write, but doubles audit writes on the hot path. The `Ready` check gives most of the benefit at no per-call I/O cost. |
+| Audit intent record before every forward | Closes the gap between the side effect and the audit write, but doubles audit writes on the hot path. The `Ready` check gives most of the benefit without a second write per call. |
