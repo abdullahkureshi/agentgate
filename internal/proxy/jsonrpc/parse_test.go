@@ -900,3 +900,17 @@ func TestConcurrentParse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestIDFromToken(t *testing.T) {
+	for tok, key := range map[string]string{`"a\/1"`: "s:a/1", `"1"`: "s:1", `1`: "n:1", `-7`: "n:-7", `18446744073709551615`: "n:18446744073709551615"} {
+		id, ok := IDFromToken([]byte(tok))
+		if !ok || id.Key() != key || string(id.Raw()) != tok {
+			t.Errorf("IDFromToken(%s) = %s, %t; want key %s", tok, id.Key(), ok, key)
+		}
+	}
+	for _, tok := range []string{"", "null", "1.0", "1e2", "-0", "{}", "[1]", "true", `"a`, "123456789012345678901", " 1"} {
+		if id, ok := IDFromToken([]byte(tok)); ok && tok != " 1" || !ok && !id.IsAbsent() {
+			t.Errorf("IDFromToken(%q) = %v, %t", tok, id, ok)
+		}
+	}
+}
