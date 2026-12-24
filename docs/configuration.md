@@ -3,7 +3,7 @@
 AgentGate reads one YAML file, `gateway.yaml`. The file is validated when it is loaded: an invalid file stops the gateway with a list of every problem and its field path (fail closed, [ADR-003](adr/ADR-003-fail-closed-default.md)).
 
 - Schema: [`schemas/gateway.schema.json`](../schemas/gateway.schema.json) (JSON Schema draft 2020-12). Editors with YAML schema support can use it for completion.
-- Example: [`examples/gateway.yaml`](../examples/gateway.yaml), the example from the [specification](SPEC.md).
+- Example: [`examples/gateway.yaml`](../examples/gateway.yaml), the example from the [specification](SPEC.md). It has no `agents`, so every call would be denied; [`examples/agents.yaml`](../examples/agents.yaml) shows agents and access rules.
 - Go package: `internal/config` (`config.Load`).
 
 > **Status:** T-03 loads and validates the file. The parts of the gateway that use each section are built by later tasks (named in the tables), so a valid setting may not have an effect yet.
@@ -50,7 +50,8 @@ These are errors:
 - a variable that is not set or is empty;
 - a `${...}` reference in any other field or in a key;
 - credentials in a URL (`https://user:password@host`) in `upstreams[].url` or `policy.bundle`, or in the scp form (`user:password@host:path`) in `policy.bundle`. A user without a password counts too, because it is often a token. The bare user `git` over ssh (`git+ssh://git@host/...`, `git@host:path`) is not a credential. In `policy.bundle`, anything that reads as `user:password@host` is rejected, for example `host:path@v1`; a password that starts with a number and a slash (`https://user:80/word@host`) is not recognised, because it reads as a port;
-- a query parameter in `upstreams[].url` or `policy.bundle` whose name looks like a credential. Case, `-`, `_` and `.` are ignored. Names that end in `token`, `api_key`, `access_key`, `secret_key`, `secret` or `password` match, and so do `auth`, `authorization`, `bearer`, `credential`, `credentials`, `jwt`, `passwd`, `pwd`, `sig` and `signature`. Other names are not recognised, so never put a secret in a URL.
+- a query parameter in `upstreams[].url` or `policy.bundle` whose name looks like a credential. Case, `-`, `_` and `.` are ignored. Names that end in `token`, `api_key`, `access_key`, `secret_key`, `secret` or `password` match, and so do `auth`, `authorization`, `bearer`, `credential`, `credentials`, `jwt`, `passwd`, `pwd`, `sig` and `signature`. Other names are not recognised, so never put a secret in a URL;
+- an agent key (`agk_...`) anywhere in the file, also in a comment or a tag. The error names the line. The file holds only hashes of agent keys, in `agents[].key_sha256`. The hashes print as `[REDACTED]` too.
 
 Error messages name the field and the variable, never a value. They do repeat names of keys that have only letters, digits, `.`, `_`, `/` and `-`, so never use a secret as a key. Other names are not shown, because a missing space makes a value part of the key (`{token:abc}`). The loaded secret prints as `[REDACTED]` in logs and `fmt` output; where code keeps it in an unexported struct field, the output has a memory address instead.
 
@@ -64,6 +65,8 @@ Error messages name the field and the variable, never a value. They do repeat na
 | `mode` | `enforce` \| `shadow` | `enforce` | `shadow` evaluates and logs `would_deny` but blocks nothing in stages 2 to 6; authentication and audit are always enforced (FR-15, T-17). |
 | `request_timeout_seconds` | integer 1 to 86460 | 60, or `approvals.timeout_seconds` + 60 when `approvals` is set | Timeout for one `tools/call`. Cross-field: must be longer than `approvals.timeout_seconds`, so a held call does not time out before its approval ([ADR-004](adr/ADR-004-interceptor-pipeline.md), step 8). |
 | `upstreams` | list | required, at least one | MCP servers behind the gateway. |
+| `agents` | list | none | Agents and the hashes of their keys, see below (FR-02, T-08). Without agents, every call is denied. |
+| `access` | object | `default: deny`, no rules | Tool allow and deny list, see below (FR-02, T-08). |
 | `policy` | object | none | OPA policy bundle (FR-08, T-15). |
 | `detectors` | object | see below | Content scanners. |
 | `limits` | object | none | Rate limits and budgets (FR-07, T-12). |
@@ -81,6 +84,29 @@ Error messages name the field and the variable, never a value. They do repeat na
 | `command` | list of strings | | Program and arguments. Cross-field: required for `stdio`, not allowed for `http`. |
 | `pin_file` | path | none | Tool-definition pin file (FR-09). |
 | `token` | secret | none | Cross-field: `http` only. |
+
+### `agents[]`
+
+How to add an agent and rotate its key: [Agents and access](agents-and-access.md).
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `name` | string | required | Letters, digits, `.`, `_` and `-`, up to 128 characters, first a letter or digit. Cross-field: unique. |
+| `groups` | list of strings | none | Same characters as `name`, unique. Input for policy (T-15); access rules do not use them. |
+| `key_sha256` | list of hashes | required, at least one | SHA-256 of a key from `agentgate key generate`, 64 lower case hex digits. Several hashes allow key rotation. Cross-field: two agents cannot share a hash, and the hash of an empty key is an error. |
+
+### `access`
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `default` | `deny` \| `allow` | `deny` | For a tool that no rule names. `allow` logs a warning at startup. |
+| `rules[].id` | string | required | Same characters as an agent name, up to 64. Cross-field: unique. The agent sees it when the rule denies a call. |
+| `rules[].agents` | list of patterns | required, at least one | Cross-field: each entry except `*` matches an agent, so that a typo cannot switch a deny rule off. |
+| `rules[].servers` | list of patterns | required, at least one | Cross-field: each entry except `*` matches the name of an upstream. |
+| `rules[].tools` | list of patterns | required, at least one | Case-sensitive in an `allow` rule; a `deny` rule ignores case ([why](agents-and-access.md#upper-and-lower-case)). No spaces, control or invisible characters. |
+| `rules[].action` | `allow` \| `deny` | required | A deny always wins, whatever the order. |
+
+A pattern is an exact name, a prefix with one `*` at the end, or `*`.
 
 ### `policy`
 

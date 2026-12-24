@@ -27,6 +27,11 @@ func FuzzLoad(f *testing.F) {
 		minimal + "limits: { per_tool: { gh/x: { calls_per_minute: 1 } } }\n",
 		minimal + "limits: { default: { daily_budget_eur: 1e-400 } }\naudit: { sinks: [otlp] }\n",
 		"a: &a [x]\nb: *a\n",
+		withAgents(rule("id: r, agents: ['claude*'], servers: ['*'], tools: ['get_*', Größe], action: deny")),
+		minimal + "agents: [ { name: a, key_sha256: [" + fakeAgentKey + "] } ]\n",
+		minimal + "agents: { " + fakeAgentKey + ": *" + fakeAgentKey + " }\n",
+		minimal + "# " + fakeAgentKey + "\n",
+		minimal + "agents: !" + fakeAgentKey + " []\n",
 		minimal + "---\n" + minimal,
 		"\uFEFF" + minimal,
 		"",
@@ -62,13 +67,32 @@ func FuzzLoad(f *testing.F) {
 					t.Fatalf("problem at %q has no reason", p.Path)
 				}
 			}
+			if holdsAgentKey(err.Error()) {
+				t.Fatalf("error contains an agent key:\n%v", err)
+			}
 			if strings.Contains(err.Error(), envSecret) && !strings.Contains(string(data), envSecret) {
 				t.Fatalf("error contains an environment value:\n%v", err)
 			}
 			return
 		}
+		if holdsAgentKey(string(data)) {
+			t.Fatal("valid config from a file with an agent key")
+		}
 		if cfg.Mode != ModeEnforce && cfg.Mode != ModeShadow {
 			t.Fatalf("mode = %q", cfg.Mode)
+		}
+		if cfg.Access.Default != ActionDeny && cfg.Access.Default != ActionAllow {
+			t.Fatalf("access.default = %q", cfg.Access.Default)
+		}
+		for _, r := range cfg.Access.Rules {
+			if r.ID == "" || len(r.Agents) == 0 || len(r.Servers) == 0 || len(r.Tools) == 0 || r.Action != ActionAllow && r.Action != ActionDeny {
+				t.Fatalf("incomplete rule accepted: %+v", r)
+			}
+		}
+		for _, a := range cfg.Agents {
+			if a.Name == "" || len(a.KeySHA256) == 0 {
+				t.Fatalf("incomplete agent accepted: %+v", a)
+			}
 		}
 		if len(cfg.Upstreams) == 0 {
 			t.Fatal("valid config without upstreams")

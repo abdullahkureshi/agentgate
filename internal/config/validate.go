@@ -41,10 +41,10 @@ func isSecretField(path []string) bool {
 	return false
 }
 
-// checkEnvReferences rejects ${...} outside secret fields, so a secret
-// cannot be pulled into a field that is logged or echoed. Keys are checked
-// too.
-func checkEnvReferences(v any, path []string, errs *errorList) {
+// checkStrings rejects ${...} outside secret fields, so a secret cannot be
+// pulled into a field that is logged or echoed, and agent keys everywhere,
+// because the file holds only their hashes. Keys of mappings are checked too.
+func checkStrings(v any, path []string, errs *errorList) {
 	switch v := v.(type) {
 	case map[string]any:
 		for k, child := range v {
@@ -52,15 +52,21 @@ func checkEnvReferences(v any, path []string, errs *errorList) {
 			if strings.Contains(k, "${") {
 				errs.add(path, "environment references (${...}) are not allowed in keys")
 			}
-			checkEnvReferences(child, p, errs)
+			if holdsAgentKey(k) {
+				errs.add(path, inlineAgentKey)
+			}
+			checkStrings(child, p, errs)
 		}
 	case []any:
 		for i, child := range v {
-			checkEnvReferences(child, append(append([]string(nil), path...), strconv.Itoa(i)), errs)
+			checkStrings(child, append(append([]string(nil), path...), strconv.Itoa(i)), errs)
 		}
 	case string:
 		if strings.Contains(v, "${") && !isSecretField(path) {
 			errs.add(path, "environment references (${...}) are allowed only in secret fields (upstreams[].token, approvals.webhook_url, approvals.signing_secret)")
+		}
+		if holdsAgentKey(v) {
+			errs.add(path, inlineAgentKey)
 		}
 	}
 }
@@ -76,6 +82,8 @@ func validateSemantics(c *Config, now time.Time, errs *errorList) {
 		errs.add([]string{"mode"}, `must be "enforce" or "shadow"`)
 	}
 	validateUpstreams(c.Upstreams, errs)
+	validateAgents(c.Agents, errs)
+	validateAccess(c, errs)
 	if c.Policy != nil {
 		validateBundle(c.Policy.Bundle, errs)
 	}

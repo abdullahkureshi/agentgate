@@ -84,7 +84,11 @@ func schemaProblems(err error) []FieldError {
 			return
 		}
 		if len(e.Causes) == 0 {
-			out = append(out, FieldError{Path: formatPath(e.InstanceLocation), Reason: describe(e.ErrorKind)})
+			reason := describe(e.ErrorKind)
+			if _, unknown := e.ErrorKind.(*kind.AdditionalProperties); unknown && isAgent(e.InstanceLocation) {
+				reason += "; an agent has only name, groups and key_sha256, and the key itself is never written here"
+			}
+			out = append(out, FieldError{Path: formatPath(e.InstanceLocation), Reason: reason})
 			return
 		}
 		for _, c := range e.Causes {
@@ -156,6 +160,10 @@ func patternReason(pattern string) string {
 		return errInlineSecret.Error()
 	case dateTimePattern:
 		return dateTimeReason
+	case keyHashPattern.String():
+		return errNotKeyHash.Error()
+	case agentPattern, serverPattern, toolPattern:
+		return patternRule
 	case `^https?://`:
 		return "must be an http:// or https:// URL"
 	default:

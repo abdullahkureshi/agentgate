@@ -39,6 +39,7 @@ const (
 const (
 	DefaultListen               = "127.0.0.1:8443"
 	DefaultMode                 = ModeEnforce
+	DefaultAccess               = ActionDeny
 	DefaultRequestTimeout       = 60 * time.Second
 	DefaultPolicyReload         = 30 * time.Second
 	DefaultPolicyQuery          = "data.agentgate.tools.decision"
@@ -66,6 +67,10 @@ type Config struct {
 	RequestTimeoutSeconds int `json:"request_timeout_seconds"`
 	// Upstreams are the MCP servers behind the gateway (at least one).
 	Upstreams []Upstream `json:"upstreams"`
+	// Agents may use the gateway. Without agents, every call is denied.
+	Agents []Agent `json:"agents,omitempty"`
+	// Access says which agent may call which tool (FR-02).
+	Access Access `json:"access"`
 	// Policy is nil when no policy bundle is configured.
 	Policy *Policy `json:"policy,omitempty"`
 	// Detectors configures the content scanners.
@@ -223,6 +228,7 @@ func defaults() Config {
 	return Config{
 		Listen: DefaultListen,
 		Mode:   DefaultMode,
+		Access: Access{Default: DefaultAccess},
 		Detectors: Detectors{
 			Secrets:   SecretsDetector{Enabled: true, Required: true, Action: ActionRedact},
 			PII:       PIIDetector{Enabled: false, Required: true, Action: ActionRedact},

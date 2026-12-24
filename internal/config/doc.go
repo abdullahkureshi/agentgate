@@ -30,6 +30,9 @@
 // and the variable, never a value. A [Secret] prints as "[REDACTED]". Key names
 // are repeated in messages when they have only letters, digits and "._/-".
 //
+// Agent keys are never written in the file either, only their hashes. A key
+// anywhere in it, also in a comment, is an error that names the line.
+//
 // The package imports nothing from internal/; stage packages read their own
 // section types from here.
 package config
