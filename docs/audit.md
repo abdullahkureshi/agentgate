@@ -122,7 +122,7 @@ It has only these members. The first call has `seq` 2.
 | `target` | MCP server, tool and pinned hash of the tool definition (when known). |
 | `mode` | `enforce` or `shadow`. |
 | `outcome` | What happened to the call: `allow`, `deny`, or `upstream_error` when the MCP server failed. An upstream error is not a policy decision. |
-| `decision` | The enforced decision: `allow`, `redact` or `deny`. A call that a person approved has `allow` or `redact`, and `approved_by`. |
+| `decision` | The enforced decision: `allow`, `redact` or `deny`. A call that a person approved has `allow` or `redact`, and `approved_by`. `redact` with the rule `tools.hidden` means that tools were removed from `tools/list` ([Agents and access](agents-and-access.md)), not that content was masked; masked content is in `detections`. |
 | `rule`, `reason` | Rule of the decision and the text for the agent. Empty for `allow`. |
 | `evaluated` | `decision`, `rule` and `reason` that enforce mode would have had. Only there when shadow mode or fail-open changed the verdict or the rule. A `would_deny` is `evaluated.decision: deny`, also when the call was forwarded and then failed (`outcome: upstream_error`, or `deny` with the rule `gateway.cancelled`). For a call that failed, a would-be redaction or approval is not kept. |
 | `fail_open` | `true` when the fail-open switch let the call through. |
