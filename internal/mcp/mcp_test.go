@@ -815,6 +815,7 @@ var viewMessage = regexp.MustCompile(`^(invalid params: params must be an object
 	wantString, wantNonEmpty, wantVersion, wantObject, wantArray, wantObjectArray, wantStringArray, wantBool,
 	wantNonNegative, regexp.QuoteMeta(wantCacheScope), regexp.QuoteMeta(wantComplete), regexp.QuoteMeta(wantInputRequired),
 	wantPresent, wantAbsent, regexp.QuoteMeta(wantResultType), wantStringOrInt, wantExactName, regexp.QuoteMeta(wantTextOrBlob),
+	wantToken, wantNumber,
 }, "|") + `))$`)
 
 // fieldNames are the only member names a view error may mention.
@@ -830,6 +831,7 @@ func init() {
 		"reservedMetaKey", MetaTraceparent, MetaTracestate, MetaBaggage, MetaProgressToken, "structuredContent",
 		"audience", "priority", "lastModified", "task", "icons", "execution", "size",
 		"completions", "experimental", "extensions", "logging", "prompts", "resources", "tasks",
+		"progress", "total", "message",
 	} {
 		fieldNames[n] = true
 	}

@@ -83,7 +83,7 @@ func DecodeListToolsResult(raw []byte) (*ListToolsResult, error) {
 	r.nextCursor, r.hasNextCursor = d.str("nextCursor", false, wantString)
 	r.cache = d.cache(false)
 	r.meta = d.meta()
-	d.rejectOtherResults("tools", "nextCursor", "ttlMs", "cacheScope")
+	d.rejectOtherResults(r.resultType, "tools", "nextCursor", "ttlMs", "cacheScope")
 	if d.err != nil {
 		return nil, d.err
 	}
