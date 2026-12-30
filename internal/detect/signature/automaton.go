@@ -29,7 +29,7 @@ func newAutomaton(literals []string) *automaton {
 
 	// A trie; 0 means no child, because no edge leads back to the root.
 	children := [][]uint32{make([]uint32, a.classes)}
-	a.ends = [][]int32{nil}
+	ends := [][]int32{nil}
 	for id, l := range literals {
 		state := uint32(0)
 		for i := range len(l) {
@@ -37,19 +37,18 @@ func newAutomaton(literals []string) *automaton {
 			if children[state][c] == 0 {
 				children[state][c] = uint32(len(children))
 				children = append(children, make([]uint32, a.classes))
-				a.ends = append(a.ends, nil)
+				ends = append(ends, nil)
 			}
 			state = children[state][c]
 		}
-		a.ends[state] = append(a.ends[state], int32(id))
+		ends[state] = append(ends[state], int32(id))
 	}
 
 	// Breadth first, so the state of the longest proper suffix is complete.
 	suffix := make([]uint32, len(children))
-	queue := []uint32{0}
-	for len(queue) > 0 {
-		state := queue[0]
-		queue = queue[1:]
+	order := make([]uint32, 1, len(children))
+	for i := 0; i < len(order); i++ {
+		state := order[i]
 		for c := range children[state] {
 			child := children[state][c]
 			fallback := uint32(0)
@@ -61,19 +60,25 @@ func newAutomaton(literals []string) *automaton {
 				continue
 			}
 			suffix[child] = fallback
-			a.ends[child] = append(a.ends[child], a.ends[fallback]...)
-			queue = append(queue, child)
+			ends[child] = append(ends[child], ends[fallback]...)
+			order = append(order, child)
 		}
 	}
 
+	// The rows keep this order: the first states are visited most, and side by
+	// side they stay in the cache.
+	row := make([]uint32, len(children))
+	for i, state := range order {
+		row[state] = uint32(i) * a.classes
+		if len(ends[state]) > 0 {
+			row[state] |= accepting
+		}
+	}
 	a.next = make([]uint32, 0, uint32(len(children))*a.classes)
-	for _, row := range children {
-		for _, state := range row {
-			entry := state * a.classes
-			if len(a.ends[state]) > 0 {
-				entry |= accepting
-			}
-			a.next = append(a.next, entry)
+	for _, state := range order {
+		a.ends = append(a.ends, ends[state])
+		for _, next := range children[state] {
+			a.next = append(a.next, row[next])
 		}
 	}
 	return a

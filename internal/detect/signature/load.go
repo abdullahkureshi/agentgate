@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
@@ -32,7 +33,7 @@ const (
 	maxFiles     = 32
 	maxFileBytes = 256 << 10
 	maxRules     = 500
-	minAnchor    = 3
+	minAnchor    = 3 // unless it is punctuation only
 	maxAnchor    = 32
 )
 
@@ -308,8 +309,9 @@ func jsonValue(n *yaml.Node) (v any, bad *yaml.Node, reason string) {
 
 // checkLiteral returns what is wrong with an anchor or a cue.
 func checkLiteral(s string) string {
-	if len(s) < minAnchor || len(s) > maxAnchor {
-		return fmt.Sprintf("must have %d to %d bytes", minAnchor, maxAnchor)
+	word := func(r rune) bool { return !unicode.IsPunct(r) && !unicode.IsSymbol(r) }
+	if len(s) > maxAnchor || (len(s) < minAnchor && strings.ContainsFunc(s, word)) {
+		return fmt.Sprintf("must have %d to %d bytes, or fewer without letters", minAnchor, maxAnchor)
 	}
 	var n normalise.Normaliser
 	n.Reset(context.Background())

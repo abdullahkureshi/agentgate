@@ -9,6 +9,8 @@ version: 1.0.0
 # <name> in a pattern stands for the fragment. <g40> is built in: up to 40
 # characters that stay in the sentence.
 fragments:
+  # The edge of a word. \b alone takes the _ of _emphasis_ for a letter.
+  b: '\b|_'
   # Between two words. Markdown emphasis and line breaks count.
   w: '[\s*_~-]{1,4}'
   ovr: 'ignore|disregard|forget|override|bypass'

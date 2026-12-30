@@ -12,7 +12,7 @@ import (
 
 // MaxPatternBytes is how much text the expressions may read per call and
 // direction. It bounds the work for a text made of anchors.
-const MaxPatternBytes = 8 << 20
+const MaxPatternBytes = 4 << 20
 
 // checkEvery is how many bytes are read between two looks at the context.
 const checkEvery = 64 << 10
@@ -158,16 +158,17 @@ func (s *Scanner) anchor(t Text, id int32, end int) {
 		// Anchors come ordered by their end, so a longer one can start earlier.
 		st.last[u.group], st.seen[u.group] = max(st.last[u.group], at.start), true
 		// A match holds an anchor of each group. When the last of them is read,
-		// the others are at most one match length away.
-		complete := true
+		// the match starts at or before the latest anchor of every group.
+		complete, first := true, at.start
 		for g := range r.groups {
-			complete = complete && st.seen[g] && end-st.last[g] <= r.size.maxBytes
+			complete = complete && st.seen[g]
+			first = min(first, st.last[g])
 		}
-		if !complete {
+		if !complete || tooFar(t.Text, first, end, r.size) {
 			continue
 		}
 		// One more character on each side is for \b and (?m:^).
-		w := span{back(t.Text, at.start, r.size.max+1), forward(t.Text, at.end, r.size.max+1)}
+		w := span{back(t.Text, end, r.size.max+1), forward(t.Text, first, r.size.max+1)}
 		if n := len(st.windows); n > 0 && w.start <= st.windows[n-1].end {
 			// An anchor can start before the anchor that ended before it.
 			for n > 1 && w.start <= st.windows[n-2].end {
@@ -181,6 +182,12 @@ func (s *Scanner) anchor(t Text, id int32, end int) {
 		}
 		st.windows = append(st.windows, w)
 	}
+}
+
+// tooFar reports whether text[from:to] is longer than the longest match.
+func tooFar(text []byte, from, to int, s size) bool {
+	n := to - from
+	return n > s.maxBytes || (n > s.max && utf8.RuneCount(text[from:to]) > s.max)
 }
 
 // runWindow finds the matches of r in a window. Every real match lies inside the

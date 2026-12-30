@@ -44,7 +44,7 @@
       }
     },
     "literal": {
-      "description": "Text in normalised form: lower case, single spaces. 3 to 32 bytes.",
+      "description": "Text in normalised form: lower case, single spaces. 3 to 32 bytes; fewer when it is only punctuation.",
       "type": "string",
       "minLength": 1,
       "maxLength": 32
