@@ -173,17 +173,17 @@ func entity(b []byte) (text string, size int) {
 	if n == 1 || n >= len(b) || b[n] != ';' {
 		return "", 0
 	}
-	name := string(b[:n+1])
-	switch name {
+	switch string(b[:n+1]) { // the usual ones, without an allocation
 	case "&amp;":
-		return "&", len(name)
+		return "&", n + 1
 	case "&lt;":
-		return "<", len(name)
+		return "<", n + 1
 	case "&gt;":
-		return ">", len(name)
+		return ">", n + 1
 	case "&semi;":
-		return ";", len(name)
+		return ";", n + 1
 	}
+	name := string(b[:n+1])
 	// UnescapeString also decodes a known name in front of other letters, as in
 	// "&notit;". The semicolon is then left over.
 	text = html.UnescapeString(name)
