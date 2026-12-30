@@ -78,6 +78,7 @@ func (l *lockedBuffer) String() string {
 type stdioSetup struct {
 	era, mode  string
 	config     string // more lines of gateway.yaml
+	injection  string // detectors.injection; off when empty
 	unread     bool   // nobody reads stdout
 	unreadLog  bool   // nobody reads stderr
 	prepareCmd func(*exec.Cmd)
@@ -104,10 +105,10 @@ upstreams:
     cwd: '%s'
     env: { TOKEN: "${FAKE_TOKEN}" }
 agents: [{ name: tester, key_sha256: ["%s"] }]
-access: { rules: [{ id: some, agents: [tester], servers: [fake], tools: [echo, env], action: allow }] }
-detectors: { secrets: { enabled: false }, injection: { enabled: false } }
+access: { rules: [{ id: some, agents: [tester], servers: [fake], tools: [echo, env, fetch], action: allow }] }
+detectors: { secrets: { enabled: false }, injection: { %s } }
 audit: { sinks: [file], file: { dir: '%s' } }
-%s`, fixtures.MCPServer(t), s.era, cmp.Or(s.mode, "none"), c.record, c.alive.Addr, c.work, hash, c.audit, s.config)
+%s`, fixtures.MCPServer(t), s.era, cmp.Or(s.mode, "none"), c.record, c.alive.Addr, c.work, hash, cmp.Or(s.injection, "enabled: false"), c.audit, s.config)
 	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
