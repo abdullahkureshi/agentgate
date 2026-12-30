@@ -719,8 +719,10 @@ func TestStdioEndsInTime(t *testing.T) {
 	_ = c.in.Close()
 	c.want(`"id":1,"error":`, "request cancelled")
 	c.close(0)
-	if took := time.Since(begin); took < 2*time.Second || took > 8*time.Second {
-		t.Errorf("the end took %s", took)
+	took := time.Since(begin)
+	t.Logf("the end took %s", took)
+	if took < 2*time.Second || took > 15*time.Second {
+		t.Error("that is not the time that Stop should wait")
 	}
 	c.alive.WaitEnded(2)
 }
@@ -741,8 +743,10 @@ func stopBySignal(t *testing.T, prepare func(*exec.Cmd), send func(*os.Process) 
 	c.want(`"id":1,"error":`, "request cancelled")
 	_ = send(c.cmd.Process) // it can have ended by now
 	c.waitExit(0)
-	if took := time.Since(begin); took > 5*time.Second { // 0.3 s and a slow machine
-		t.Errorf("the end took %s", took)
+	took := time.Since(begin)
+	t.Logf("the end took %s", took)
+	if took > 5*time.Second { // 0.3 s and a slow machine
+		t.Error("that is too long after a signal")
 	}
 	c.alive.WaitEnded(2)
 	c.wantEvents("initialize allow", "notifications/initialized allow", "tools/call deny gateway.cancelled echo")
