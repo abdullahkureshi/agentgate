@@ -584,8 +584,9 @@ func (c *endingContext) Err() error {
 // TestCancelledDuringScan: a scan that was cut short is never a decision.
 func TestCancelledDuringScan(t *testing.T) {
 	s := scanners(t, "allow", 0.8)[1]
+	lines := strings.Repeat(`{"text":`+quote("\x1b[1m"+prose)+"}\n", 100)
 	cc := &pipeline.CallContext{Method: mcp.MethodToolsCall, Direction: pipeline.DirectionResponse,
-		Result: json.RawMessage(textResult(strings.Repeat(prose, 200), b64(attack), attack))}
+		Result: json.RawMessage(textResult(strings.Repeat(prose, 200), b64(attack), attack, lines, `x\n`+attack))}
 	looks := &endingContext{t.Context(), math.MaxInt}
 	if _, err := s.Handle(looks, cc); err != nil {
 		t.Fatal(err)

@@ -61,13 +61,25 @@ type pending struct {
 	reading
 }
 
+// maxEscapes is how often JSON escapes are decoded in a text that is not JSON as
+// a whole.
+const maxEscapes = 2
+
 // reading says how a text is read. The zero value is the first reading of every
-// text. Another one is queued only when the text gives a reason for it, so other
-// texts pay nothing. There are at most two readings of a text.
+// text. Others are queued only when the text gives a reason for them, so a text
+// without escapes or terminal codes pays nothing. Each one goes on from the text
+// of the one before, and none replaces another: what one hides, another shows.
+//
+// A text has at most 2 * (1 + maxEscapes) readings: the two for terminal codes,
+// and for each of them the text as it is and with escapes decoded once and twice.
+// All of them count for MaxOutputBytes.
 type reading struct {
 	keepFinal bool // see appendWithoutCSI
 	forked    bool // the reading with keepFinal is queued, or is this one
+	escapes   int  // how often escapes were decoded
 }
+
+func (r reading) first() bool { return !r.keepFinal && r.escapes == 0 }
 
 // Normaliser makes the views of the values of one call. It keeps its buffers, so
 // it can be reused after Reset. It is not safe for concurrent use.
@@ -202,7 +214,7 @@ func (n *Normaliser) process(dst []byte, p pending, search bool) ([]byte, error)
 		return dst, err
 	}
 	n.tags, n.wide, n.coded = n.tags[:0], false, false
-	n.again = p.keepFinal
+	n.again = !p.first()
 	f := classify(text)
 	if f != 0 { // most strings need none of the steps
 		var err error
@@ -211,9 +223,18 @@ func (n *Normaliser) process(dst []byte, p pending, search bool) ([]byte, error)
 		}
 	}
 	if n.coded && !p.forked {
+		p.forked = true // also for the readings that follow this one
 		again := p
-		again.keepFinal, again.forked = true, true
+		again.keepFinal = true
 		n.queue = append(n.queue, again)
+	}
+	if f&classBackslash != 0 && p.escapes < maxEscapes {
+		if decoded := unescapeText(text); decoded != nil {
+			next := p
+			next.text = decoded
+			next.escapes++
+			n.queue = append(n.queue, next)
+		}
 	}
 	if len(n.tags) > 0 && !p.keepFinal {
 		// A tag character takes at least four bytes, so tags inside tags end.

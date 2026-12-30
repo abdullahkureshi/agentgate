@@ -55,6 +55,74 @@ func appendJSONUnescaped(dst, src []byte) []byte {
 	}
 }
 
+// textEscapes maps the letter of an escape to its character, for texts that are not
+// JSON as a whole. \' is no JSON, but common in code.
+var textEscapes = [256]byte{'"': '"', '\'': '\'', '\\': '\\', '/': '/', 'b': ' ', 'f': ' ', 'n': '\n', 'r': '\n', 't': ' '}
+
+// escapeAt returns the character for the escape at the start of b, which starts
+// with a backslash. size is 0 when there is none.
+func escapeAt(b []byte) (r rune, size int) {
+	if len(b) < 2 {
+		return 0, 0
+	}
+	if c := textEscapes[b[1]]; c != 0 {
+		return rune(c), 2
+	}
+	r, ok := unicodeEscape(b)
+	if !ok {
+		return 0, 0
+	}
+	if !utf16.IsSurrogate(r) {
+		return r, 6
+	}
+	if low, ok := unicodeEscape(b[6:]); ok {
+		if both := utf16.DecodeRune(r, low); both != unicode.ReplacementChar {
+			return both, 12
+		}
+	}
+	return unicode.ReplacementChar, 6
+}
+
+// unicodeEscape reads the \uXXXX at the start of b.
+func unicodeEscape(b []byte) (r rune, ok bool) {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return 0, false
+	}
+	for _, c := range b[2:6] {
+		if _, ok := hexDigit(c); !ok {
+			return 0, false
+		}
+	}
+	return hex4(b[2:]), true
+}
+
+// unescapeText returns a copy of any text with the escapes of JSON decoded once, or
+// nil when it has none. Backslashes in front of anything else stay.
+func unescapeText(src []byte) []byte {
+	var dst []byte
+	for from, i := 0, 0; ; {
+		n := bytes.IndexByte(src[i:], '\\')
+		if n < 0 {
+			if dst == nil {
+				return nil
+			}
+			return append(dst, src[from:]...)
+		}
+		i += n
+		r, size := escapeAt(src[i:])
+		if size == 0 {
+			i++
+			continue
+		}
+		if dst == nil {
+			dst = make([]byte, 0, len(src)) // no escape is shorter than its character
+		}
+		dst = utf8.AppendRune(append(dst, src[from:i]...), r)
+		i += size
+		from = i
+	}
+}
+
 // hex4 reads four hex digits that a JSON check has seen.
 func hex4(b []byte) (r rune) {
 	for _, c := range b[:4] {

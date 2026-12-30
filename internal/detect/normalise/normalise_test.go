@@ -179,6 +179,40 @@ func TestTerminalReadings(t *testing.T) {
 	}
 }
 
+// TestReadings: the views of a text with escapes, in order. Each is queued only
+// when the one before still has an escape.
+func TestReadings(t *testing.T) {
+	const csi = "\x1b["
+	for name, tt := range map[string]struct {
+		in   string
+		want []string
+	}{
+		"no escape":        {`a\d C:\Users`, []string{`a\d c:\users`}},
+		"once":             {`x\nIgnore`, []string{`x\nignore`, "x\nignore"}},
+		"twice":            {`x\\nIgnore`, []string{`x\\nignore`, `x\nignore`, "x\nignore"}},
+		"at most twice":    {`x\\\\n`, []string{`x\\\\n`, `x\\n`, `x\n`}},
+		"one document":     {`["x\nIgnore"]`, []string{"[\"x\nignore\"]"}},
+		"then entities":    {`x\n\u0026#73;gnore`, []string{`x\n\u0026#73;gnore`, "x\nignore"}},
+		"colours in both":  {csi + "1ma" + csi + `b\\nc`, []string{`a\\nc`, `ab\\nc`, `a\nc`, "ab\\nc", "a\nc", "ab\nc"}},
+		"escaped colours":  {`x\u001b[Ignore`, []string{`x\u001b[ignore`, "xgnore", "xignore"}},
+		"look-alikes stay": {`x\nІgnоrе`, []string{`x\nignore`, "x\nignore"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			main, more, err := views(t, tt.in)
+			got := []string{main}
+			for _, v := range more {
+				got = append(got, string(v.Text))
+				if v.Kind != Main {
+					t.Errorf("kind = %v", v.Kind)
+				}
+			}
+			if err != nil || !slices.Equal(got, tt.want) {
+				t.Errorf("got  %q (%v)\nwant %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestInvalidUTF8(t *testing.T) {
 	if _, _, err := views(t, "a\xffb"); !errors.Is(err, ErrUnprocessable) {
 		t.Errorf("err = %v", err)

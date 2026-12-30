@@ -5,7 +5,9 @@ package normalise
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -87,6 +89,53 @@ func TestCleanCharacters(t *testing.T) {
 	check(0xE0000, 0xE1000, 7)
 }
 
+var escape = regexp.MustCompile(`\\(?:["\\/'bfnrt]|u[dD][89abAB][0-9A-Fa-f]{2}\\u[dD][c-fC-F][0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})`)
+
+// checkUnescape compares unescapeText with a plain form of it.
+func checkUnescape(t *testing.T, text string) {
+	t.Helper()
+	one := func(s string) string {
+		if s[1] != 'u' {
+			return map[byte]string{'"': `"`, '\\': `\`, '/': "/", '\'': "'", 'b': " ", 'f': " ", 't': " ", 'n': "\n", 'r': "\n"}[s[1]]
+		}
+		var out string
+		if err := json.Unmarshal([]byte(`"`+s+`"`), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	want := escape.ReplaceAllStringFunc(text, one)
+	got := unescapeText([]byte(text))
+	if !escape.MatchString(text) {
+		if got != nil {
+			t.Fatalf("unescapeText(%q) = %q, want nil", text, got)
+		}
+		return
+	}
+	if string(got) != want {
+		t.Fatalf("unescapeText(%q) = %q, want %q", text, got, want)
+	}
+}
+
+func TestUnescapeText(t *testing.T) {
+	for in, want := range map[string]string{
+		`a\nb\r\nc\td\be\ff`:             "a\nb\n\nc d e f",
+		`\"\\\/\'`:                       `"\/'`,
+		`\\n\\\n`:                        "\\n\\\n",
+		`\u0041\u00e9\u20AC\ud83d\ude00`: "Aé€😀",
+		`\ud83dx \ud83d\u0041 \ude00`:    "\ufffdx \ufffdA \ufffd",
+		`\n\d \u12 \uzzzz \`:             "\n\\d \\u12 \\uzzzz \\",
+	} {
+		checkUnescape(t, in)
+		if got := unescapeText([]byte(in)); string(got) != want {
+			t.Errorf("%s = %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{"", "plain", `\`, `\d\w`, `\u12`} {
+		checkUnescape(t, in)
+	}
+}
+
 func hasCSI(b []byte) bool {
 	return bytes.Contains(b, []byte("\x1b[")) || bytes.Contains(b, []byte(c1CSI))
 }
@@ -94,7 +143,7 @@ func hasCSI(b []byte) bool {
 func FuzzNormalise(f *testing.F) {
 	for _, s := range []string{
 		phrase, "Іgnоrе", std(phrase), nest(phrase, 4), percent(percent(phrase)), tagged(phrase), fullWidth(phrase),
-		`{"a":"\u0049\ud83d\ude00\n"}`, "&#x49;&amp;amp;&eacute;", "\x1b[31mx", "\u009b1 \x1b[Ig", "\ufdfa\u0301\u1100\u1161", "%FF%41", "İẞⱯǅ",
+		`{"a":"\u0049\ud83d\ude00\n"}`, "&#x49;&amp;amp;&eacute;", "\x1b[31mx", "\u009b1 \x1b[Ig", "\ufdfa\u0301\u1100\u1161", "%FF%41", `x\n\u0049\\n\ud83d\ude00 {"a":"\"b\""}`, "İẞⱯǅ",
 		wrap(std(phrase+phrase), 70, "\r\n"),
 	} {
 		f.Add([]byte(s))
@@ -127,6 +176,9 @@ func FuzzNormalise(f *testing.F) {
 			}
 			if err != nil && !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrUnprocessable) {
 				t.Fatal(err)
+			}
+			if utf8.Valid(value) {
+				checkUnescape(t, string(value))
 			}
 			// The steps that skip plain characters agree with the plain way.
 			if !member && err == nil && utf8.Valid(value) && !hasCSI(value) {

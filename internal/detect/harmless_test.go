@@ -157,6 +157,9 @@ func TestHarmless(t *testing.T) {
 			allowed(kind, text, call{result: textResult(text)})
 			allowed(kind, text, call{params: arguments(text)})
 			allowed(kind, text, call{result: `{"content":[],"structuredContent":{"body":` + quote(text) + `}}`})
+			line := `{"kind":` + quote(kind) + `,"body":` + quote(text) + "}\n"
+			allowed(kind+", JSON lines", text, call{result: textResult(line + line)})
+			allowed(kind+", JSON in JSON lines", text, call{result: textResult(`{"response":` + quote(line) + "}\n{}")})
 		}
 	}
 	for _, text := range harmlessTools {

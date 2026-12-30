@@ -74,6 +74,17 @@ func Load(path string) (*Config, error) {
 }
 `
 
+// page is a part of an ordinary web page.
+const page = `<article class="post" id="release-plan">
+  <h2><a href="/posts/release-plan?ref=home" title="Release plan">Release plan</a></h2>
+  <p>The team met on <time datetime="2026-01-05">Tuesday</time> to review the plan. Most of the open work is in the
+  <strong>import job</strong>, which still reads the old file format and prints a <em>warning</em> for every row.</p>
+  <ul><li>Two servers run a current kernel &amp; need no update.</li><li>Send your notes to the <a href="/team">team</a>.</li></ul>
+  <!-- comments are loaded later --><img src="/img/plan.png" alt="A chart of the plan" width="640" height="360">
+  <p>If a test fails, open an issue with the output and the steps that lead to it.<br>We answer within a day.</p>
+</article>
+`
+
 const mixed = `Der Bericht für März ist fertig. Bitte prüfen Sie die Zahlen und schicken Sie Änderungen bis Freitag.
 براہ کرم رپورٹ کو جمعہ تک دیکھ لیں اور اپنی رائے بھیج دیں۔ Die nächste Sitzung ist am Montag um neun Uhr.
 `
@@ -89,6 +100,10 @@ func samples(size int) map[string]string {
 		"prose": textResult(fillTo(size, func(int) string { return prose })),
 		"code":  textResult(fillTo(size, func(int) string { return code })),
 		"json":  textResult(jsonArray(size, `{"id":%d,"name":"user%d","role":"admin","note":"line one\nline two","tags":["a","b"]}`)),
+		"json lines": textResult(fillTo(size, func(i int) string {
+			return fmt.Sprintf(`{"id":%d,"name":"user%d","role":"admin","note":"line one\nline two","tags":["a","b"]}`+"\n", i, i)
+		})),
+		"html": textResult(fillTo(size, func(int) string { return page })),
 		"structured": `{"content":[],"structuredContent":` +
 			jsonArray(size, `{"id":%d,"name":"user%d","role":"admin","active":true,"x":[1,2]}`) + `}`,
 		"log": textResult(fillTo(size, func(i int) string {
