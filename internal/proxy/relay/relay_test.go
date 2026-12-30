@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/abdullahkureshi/agentgate/internal/mcp"
@@ -322,6 +323,46 @@ func TestInitializeEnded(t *testing.T) {
 		t.Errorf("the server got %q", b.link.cancelled)
 	}
 	contains(t, b.exchange(initialize), `"id":0,"result":`)
+}
+
+// TestInitializeNotCancelled: MCP forbids to cancel initialize. A client that does it
+// anyway still gets the answer.
+func TestInitializeNotCancelled(t *testing.T) {
+	b := newBench(t, dualServer, nil)
+	b.exchange(initialize)
+	second := b.begin(initialize) // not allowed on this connection, and has an answer
+	defer second.End()
+	b.exchange(cancelOf("0"))
+	contains(t, text(t, second.Run(context.Background())), `"id":0,"error":{"code":-32600`)
+}
+
+// stuckLink never takes a notification.
+type stuckLink struct{ *link }
+
+func (stuckLink) Notify(ctx context.Context, _ *jsonrpc.Notification) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestNotificationLimit: the next message waits for a notification, so that has less
+// time than a request. The clock is a fake one.
+func TestNotificationLimit(t *testing.T) {
+	for timeout, want := range map[time.Duration]time.Duration{time.Hour: 10 * time.Second, time.Second: time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t, dualServer, func(o *Options, so *ServerOptions) {
+				o.Timeout, so.Link = timeout, stuckLink{so.Link.(*link)}
+			})
+			b.exchange(initialize)
+			begin := time.Now()
+			b.exchange(initialized)
+			if took := time.Since(begin); took != want {
+				t.Errorf("with a timeout of %s, a notification waited %s, want %s", timeout, took, want)
+			}
+			if got := b.audit.all(); len(got) != 2 || !strings.Contains(got[1], "deny") {
+				t.Errorf("audit = %q", got)
+			}
+		})
+	}
 }
 
 // TestRefuse: messages that the transport cannot keep. Nothing runs and nothing is
