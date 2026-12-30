@@ -441,6 +441,28 @@ func TestServeProgressOrder(t *testing.T) {
 	}
 }
 
+// TestServeProgressDropped: the code that reads from the server reports progress, so
+// it must not wait for a client that does not read.
+func TestServeProgressDropped(t *testing.T) {
+	reported := make(chan struct{})
+	g := serve(t, &fakeLink{call: func(_ context.Context, r relay.Request) (*jsonrpc.Response, error) {
+		for range 10 * clientQueue {
+			r.Progress(progressParams{Progress: []byte("1")})
+		}
+		close(reported)
+		return &jsonrpc.Response{ID: r.Message.ID, Result: []byte(`{"content":[]}`)}, nil
+	}}, nil)
+	g.open()
+	g.write(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","_meta":{"progressToken":"t"}}}`)
+	receive(t, "end of the reports", reported)
+	for range 10 * clientQueue {
+		if !strings.Contains(g.read(), "notifications/progress") {
+			return // the answer
+		}
+	}
+	t.Error("no answer")
+}
+
 func TestServeOptions(t *testing.T) {
 	if err := Serve(context.Background(), ServeOptions{}); err == nil {
 		t.Error("Serve works without anything")

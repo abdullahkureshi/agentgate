@@ -47,6 +47,7 @@ const (
 	detached      = "detached"       // the same, in a session of its own (Unix)
 	ignoreEOF     = "ignore-eof"     // goes on after the end of stdin and SIGTERM
 	orphan        = "orphan"         // the grandchild itself
+	printToken    = "print-token"    // writes the variable TOKEN to stderr
 )
 
 type message struct {
@@ -120,6 +121,9 @@ func main() {
 		check(err)
 	}
 	fmt.Fprintln(os.Stderr, "mcpserver ready")
+	if s.modes[printToken] {
+		fmt.Fprintf(os.Stderr, "token=%s.\n", os.Getenv("TOKEN"))
+	}
 	if s.modes[banner] {
 		s.write("Welcome to the test server!\n\n")
 	}

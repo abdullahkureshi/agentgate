@@ -71,6 +71,34 @@ func TestStdioManyCalls(t *testing.T) {
 	}
 }
 
+// TestStdioSecretOnStderr: a server that prints the token it got does not bring it
+// into the log.
+func TestStdioSecretOnStderr(t *testing.T) {
+	c := startClient(t, stdioSetup{era: "legacy", mode: "print-token"})
+	c.waitLog("token=[REDACTED].", 1)
+	c.close(0)
+	if strings.Contains(c.log.String(), stdioToken) {
+		t.Error("the token is in the log")
+	}
+}
+
+// TestStdioSizeLimits: both limits of gateway.yaml are in use, each for its side.
+func TestStdioSizeLimits(t *testing.T) {
+	c := startClient(t, stdioSetup{era: "legacy", config: "limits: { max_request_bytes: 3000, max_response_bytes: 2000 }"})
+	c.open("2025-11-25")
+	argument := func(n int) string { return `{"a":"` + strings.Repeat("x", n) + `"}` }
+	c.write(stdioCall(1, "echo", argument(1500), ""))
+	c.want(`"id":1,"result":`)
+	c.write(stdioCall(2, "echo", argument(2500), ""))
+	c.want(`"id":2,"error":{"code":-31001`, "upstream.invalid_result")
+	c.write(stdioCall(3, "echo", argument(3500), ""))
+	c.want(`"id":null,"error":{"code":-32600`, "3000 bytes")
+	c.close(0)
+	if n := strings.Count(c.received(), `"tools/call"`); n != 2 {
+		t.Errorf("%d calls reached the MCP server, want 2", n)
+	}
+}
+
 // TestStdioRefusesProgram: more reasons not to start, all about the program that
 // the configuration names and what it would get.
 func TestStdioRefusesProgram(t *testing.T) {
