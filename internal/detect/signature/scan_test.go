@@ -225,6 +225,32 @@ func TestWindows(t *testing.T) {
 	}
 }
 
+// TestLongTexts puts each example over the places at which findAnchors starts
+// again in a long text: the middle of a block, and the end of the first block.
+func TestLongTexts(t *testing.T) {
+	t.Parallel()
+	p := pack(t)
+	s := newScanner(p)
+	rnd := rand.New(rand.NewPCG(9, 10))
+	filler := strings.Repeat("a plain line of words\n", 2*checkEvery/20)
+	for r := range p.Rules() {
+		for _, example := range examplesOf(t)[r.ID].Positive {
+			example := string(normalised(t, example))
+			for size, border := range map[int]int{minSplit: minSplit / 2, minSplit + 501: (minSplit + 501) / 2, checkEvery + 3000: checkEvery} {
+				before := border - rnd.IntN(len(example)+40)
+				line := strings.LastIndexByte(filler[:before], '\n') + 1
+				text := filler[:line] + strings.Repeat("\n", before-line) + example + "\n" + filler
+				in := Text{Text: []byte(text[:max(size, before+len(example)+1)]), Scope: everyScope}
+				s.Reset(context.Background())
+				compare(t, s, in, r)
+				if !hit(s.matches, r.ID) {
+					t.Errorf("%s not found at %d of %d bytes", r.ID, before, len(in.Text))
+				}
+			}
+		}
+	}
+}
+
 // TestWindowEdges uses a rule for which a cut in the text would make matches that
 // do not exist, and hide ones that do.
 func TestWindowEdges(t *testing.T) {
@@ -345,29 +371,52 @@ func TestAutomaton(t *testing.T) {
 	literals := []string{"he", "she", "his", "hers", "é", "ers", "s"}
 	a := newAutomaton(literals)
 	for _, text := range []string{"ushers", "", "hishe", "xhersshe", "éhe", "zzz"} {
-		var got, want []string
+		var got []string
 		row := uint32(0)
 		for i := range len(text) {
 			entry := a.next[row+uint32(a.class[text[i]])]
 			row = entry &^ accepting
 			if entry&accepting != 0 {
-				for _, id := range a.ends[row/a.classes] {
+				for _, id := range a.ends[row>>a.shift] {
 					got = append(got, fmt.Sprint(literals[id], i+1))
 				}
 			}
 		}
-		for end := range len(text) + 1 {
-			for _, l := range literals {
-				if strings.HasSuffix(text[:end], l) {
-					want = append(want, fmt.Sprint(l, end))
+		compareEndings(t, text, literals, got)
+
+		// The padding moves the text over the middle, where find starts again.
+		for n := range 24 {
+			padded := strings.Repeat("-", n) + text + strings.Repeat("-", 12) + text
+			got, last := []string(nil), 0
+			first, second := a.find([]byte(padded), nil, nil)
+			for _, e := range append(first, second...) {
+				if e.end <= last {
+					t.Fatalf("%q: %d after %d", padded, e.end, last)
+				}
+				last = e.end
+				for _, id := range a.ends[e.row>>a.shift] {
+					got = append(got, fmt.Sprint(literals[id], e.end))
 				}
 			}
+			compareEndings(t, padded, literals, got)
 		}
-		slices.Sort(got)
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("%q: got %v, want %v", text, got, want)
+	}
+}
+
+func compareEndings(t *testing.T, text string, literals, got []string) {
+	t.Helper()
+	var want []string
+	for end := range len(text) + 1 {
+		for _, l := range literals {
+			if strings.HasSuffix(text[:end], l) {
+				want = append(want, fmt.Sprint(l, end))
+			}
 		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%q: got %v, want %v", text, got, want)
 	}
 }
 

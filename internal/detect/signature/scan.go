@@ -47,6 +47,9 @@ type Scanner struct {
 	read    int // bytes given to expressions
 	rules   []ruleState
 	touched []int32 // rules with an anchor in the current text
+	endings [2][]ending
+	states  []blockState // by state of the automaton
+	reached []uint32     // states with an ending in the current block
 	cues    []span
 	matches []Match
 	score   scorer
@@ -56,14 +59,21 @@ type span struct{ start, end int }
 
 type ruleState struct {
 	last    [3]int // latest start of an anchor per group
-	seen    [3]bool
-	touched bool
+	seen    uint8  // a bit for each group with an anchor
+	inBlock uint8  // seen, as it will be at the end of the current block
 	windows []span
+}
+
+// blockState is what a block has for one state of the automaton.
+type blockState struct {
+	last   int  // end of the last ending
+	useful bool // for a cue, or for a rule that has an anchor of each group
 }
 
 // NewScanner returns a Scanner for the pack.
 func (p *Pack) NewScanner() *Scanner {
-	return &Scanner{pack: p, limit: MaxPatternBytes, rules: make([]ruleState, len(p.rules))}
+	return &Scanner{pack: p, limit: MaxPatternBytes, rules: make([]ruleState, len(p.rules)),
+		states: make([]blockState, len(p.uses))}
 }
 
 // Reset prepares s for the next call.
@@ -76,6 +86,9 @@ func (s *Scanner) Release() {
 	s.score.quote = quoteReader{}
 	if cap(s.cues) > 1<<12 || cap(s.matches) > 1<<12 {
 		s.cues, s.matches, s.score = nil, nil, scorer{}
+	}
+	if max(cap(s.endings[0]), cap(s.endings[1])) > 1<<14 {
+		s.endings = [2][]ending{}
 	}
 }
 
@@ -101,15 +114,14 @@ func (s *Scanner) Scan(t Text) ([]Match, error) {
 			}
 		}
 	}
-	s.rate(t)
+	if len(s.matches) > 0 {
+		s.rate(t)
+	}
 	return s.matches, nil
 }
 
 // rate orders and scores the matches.
 func (s *Scanner) rate(t Text) {
-	if len(s.matches) == 0 {
-		return
-	}
 	slices.SortFunc(s.matches, func(a, b Match) int {
 		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.Rule.index, b.Rule.index))
 	})
@@ -119,30 +131,83 @@ func (s *Scanner) rate(t Text) {
 // findAnchors finds the anchors and cues, and the windows in which a rule can
 // match.
 func (s *Scanner) findAnchors(t Text) error {
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
 	a := s.pack.automaton
-	row := uint32(0)
-	for from := 0; from < len(t.Text); from += checkEvery {
-		if err := s.ctx.Err(); err != nil {
-			return err
+	if len(t.Text) < minSplit {
+		row := uint32(0)
+		for i, c := range t.Text {
+			if row = a.next[row+uint32(a.class[c])]; row >= accepting {
+				row &^= accepting
+				s.anchors(t, row, i+1)
+			}
 		}
-		for i, c := range t.Text[from:min(len(t.Text), from+checkEvery)] {
-			entry := a.next[row+uint32(a.class[c])]
-			row = entry &^ accepting
-			if entry&accepting != 0 {
-				for _, id := range a.ends[row/a.classes] {
-					s.anchor(t, id, from+i+1)
+		return nil
+	}
+	for done := 0; done < len(t.Text); {
+		// The blocks overlap, so that no literal is cut, and none is too short.
+		from := max(0, min(done-a.longest+1, len(t.Text)-minSplit))
+		block := t.Text[from:min(len(t.Text), from+checkEvery)]
+		s.endings[0], s.endings[1] = a.find(block, s.endings[0][:0], s.endings[1][:0])
+		s.lookAhead(t.Scope)
+		for _, list := range s.endings {
+			for _, e := range list {
+				st := &s.states[e.row>>a.shift]
+				if (st.useful || st.last == e.end) && from+e.end > done {
+					s.anchors(t, e.row, from+e.end)
 				}
 			}
+		}
+		done = from + len(block)
+		if err := s.ctx.Err(); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// anchor records the literal id that ends at end.
-func (s *Scanner) anchor(t Text, id int32, end int) {
-	literal := &s.pack.literals[id]
-	at := span{end - literal.size, end}
-	for _, u := range literal.uses {
+// lookAhead sets s.states for the endings of a block. Ordinary text is full of
+// anchors of rules that miss another group. Such a rule gets no window in the
+// block, and later blocks only need its latest anchors, so of each state that is
+// not useful the last ending is enough.
+func (s *Scanner) lookAhead(scope Scope) {
+	for _, state := range s.reached {
+		s.states[state] = blockState{}
+	}
+	s.reached = s.reached[:0]
+	for _, list := range s.endings {
+		for _, e := range list {
+			state := e.row >> s.pack.automaton.shift
+			if s.states[state].last == 0 {
+				s.reached = append(s.reached, state)
+			}
+			s.states[state].last = e.end
+		}
+	}
+	for _, state := range s.reached {
+		for _, u := range s.pack.uses[state] {
+			if u.rule != cueRule && u.scopes&scope != 0 {
+				s.rules[u.rule].inBlock |= 1 << u.group
+			}
+		}
+	}
+	for _, state := range s.reached {
+		for _, u := range s.pack.uses[state] {
+			if u.rule == cueRule || (u.scopes&scope != 0 && s.rules[u.rule].inBlock == u.all) {
+				s.states[state].useful = true
+			}
+		}
+	}
+}
+
+// anchors records the literals that end at end, where the automaton is in the
+// state with this row.
+func (s *Scanner) anchors(t Text, row uint32, end int) {
+	uses := s.pack.uses[row>>s.pack.automaton.shift]
+	for i := range uses {
+		u := &uses[i]
+		at := span{end - u.size, end}
 		if u.rule == cueRule {
 			s.cues = append(s.cues, at)
 			continue
@@ -150,21 +215,23 @@ func (s *Scanner) anchor(t Text, id int32, end int) {
 		if u.scopes&t.Scope == 0 {
 			continue
 		}
-		r, st := s.pack.rules[u.rule], &s.rules[u.rule]
-		if !st.touched {
-			st.touched = true
+		st := &s.rules[u.rule]
+		if st.seen == 0 {
 			s.touched = append(s.touched, u.rule)
 		}
+		st.seen |= 1 << u.group
 		// Anchors come ordered by their end, so a longer one can start earlier.
-		st.last[u.group], st.seen[u.group] = max(st.last[u.group], at.start), true
+		st.last[u.group] = max(st.last[u.group], at.start)
+		if st.seen != u.all {
+			continue
+		}
 		// A match holds an anchor of each group. When the last of them is read,
 		// the match starts at or before the latest anchor of every group.
-		complete, first := true, at.start
+		r, first := s.pack.rules[u.rule], at.start
 		for g := range r.groups {
-			complete = complete && st.seen[g]
 			first = min(first, st.last[g])
 		}
-		if !complete || tooFar(t.Text, first, end, r.size) {
+		if tooFar(t.Text, first, end, r.size) {
 			continue
 		}
 		// One more character on each side is for \b and (?m:^).

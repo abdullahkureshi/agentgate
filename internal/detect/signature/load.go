@@ -379,15 +379,17 @@ func (b *builder) build() (*Pack, error) {
 
 	ids := make(map[string]int)
 	var literals []string
+	var uses [][]anchorUse // by literal
 	use := func(literal string, u anchorUse) {
 		id, ok := ids[literal]
 		if !ok {
 			id = len(literals)
 			ids[literal] = id
 			literals = append(literals, literal)
-			p.literals = append(p.literals, anchorLiteral{size: len(literal)})
+			uses = append(uses, nil)
 		}
-		p.literals[id].uses = append(p.literals[id].uses, u)
+		u.size = len(literal)
+		uses[id] = append(uses[id], u)
 	}
 	for _, cue := range b.cues {
 		use(cue, anchorUse{rule: cueRule})
@@ -397,10 +399,16 @@ func (b *builder) build() (*Pack, error) {
 		p.rules[i].groups = len(src.Anchors)
 		for g, group := range src.Anchors {
 			for _, a := range group {
-				use(a, anchorUse{rule: int32(i), group: int32(g), scopes: p.rules[i].scopes})
+				use(a, anchorUse{rule: int32(i), group: uint8(g), all: 1<<len(src.Anchors) - 1, scopes: p.rules[i].scopes})
 			}
 		}
 	}
 	p.automaton = newAutomaton(literals)
+	p.uses = make([][]anchorUse, len(p.automaton.ends))
+	for state, ids := range p.automaton.ends {
+		for _, id := range ids {
+			p.uses[state] = append(p.uses[state], uses[id]...)
+		}
+	}
 	return p, nil
 }

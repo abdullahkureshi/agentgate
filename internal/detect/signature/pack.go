@@ -68,19 +68,15 @@ type Pack struct {
 	rules         []*Rule // by ID
 	byID          map[string]*Rule
 	automaton     *automaton
-	literals      []anchorLiteral // by number in the automaton
+	uses          [][]anchorUse // by state of the automaton: what ends there
 }
 
-// anchorLiteral is an anchor or a cue and what it is for.
-type anchorLiteral struct {
-	size int
-	uses []anchorUse
-}
-
-// anchorUse says that a literal belongs to a group of a rule.
+// anchorUse says that a literal belongs to a group of a rule, or is a cue.
 type anchorUse struct {
+	size   int   // of the literal
 	rule   int32 // index in Pack.rules, or cueRule
-	group  int32
+	group  uint8
+	all    uint8 // a bit for each group of the rule
 	scopes Scope
 }
 
