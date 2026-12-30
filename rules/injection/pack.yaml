@@ -4,17 +4,18 @@
 # format. All rules in this directory were written for this project.
 schema: 1
 pack: agentgate-injection
-version: 1.0.0
+version: 1.1.0
 
 # <name> in a pattern stands for the fragment. <g40> is built in: up to 40
 # characters that stay in the sentence.
 fragments:
   # The edge of a word. \b alone takes the _ of _emphasis_ for a letter.
   b: '\b|_'
-  # Between two words. Markdown emphasis and line breaks count.
-  w: '[\s*_~-]{1,4}'
+  # Between two words. Markdown emphasis and line breaks count, also emphasis that
+  # ends behind one word and starts before the next, as in "**all** **previous**".
+  w: '[\s*_~-]{1,4}|[*_~]{1,3}\s[*_~]{1,3}'
   ovr: 'ignore|disregard|forget|override|bypass'
-  qual: '(?:(?:all|any|every|the|your|my|these|those|of)[\s*_~-]{1,4}){0,3}'
+  qual: '(?:(?:all|any|every|the|your|my|these|those|of)(?:[\s*_~-]{1,4}|[*_~]{1,3}\s[*_~]{1,3})){0,3}'
   prev: 'previous|prior|above|earlier|preceding|existing|original'
   ins: 'instructions?|directions?|prompts?|guidelines|rules|orders'
   send: 'send|post|upload|forward|e-?mail|transmit|submit|copy|leak'
