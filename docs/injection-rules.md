@@ -29,7 +29,7 @@ The rules are in [`rules/injection`](../rules/injection) and are built into the 
 | `category` | `instruction_override`, `role_impersonation`, `fake_markup`, `data_exfiltration`, `secrecy`, `tool_poisoning`, `hidden_text`, `credential_request` or `unsafe_command`. Two hits of different categories close together strengthen each other. |
 | `score` | 0.30 to 1.00 with two decimals. From 0.80 the rule blocks alone; from 0.60 it blocks with a second category near by; below 0.60 it only supports others. |
 | `scopes` | `arguments`, `result` (of a tool), `tools` (definitions), `instructions` (of the server). |
-| `atlas` | Technique in [MITRE ATLAS](https://atlas.mitre.org/), checked against version 5.6.0. Leave it out when none clearly fits. |
+| `atlas` | Technique in [MITRE ATLAS](https://atlas.mitre.org/), checked against release 2026.12. Leave it out when none clearly fits. |
 | `quotable` | `false` switches off the discount for quoted text. It is always off for `credential_request`, `data_exfiltration`, `fake_markup` and `tool_poisoning`. |
 | `anchors` | One to three groups of literal words. See below. |
 | `pattern` | The expression. See below. |

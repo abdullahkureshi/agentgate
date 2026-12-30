@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -313,6 +314,14 @@ func TestEmbeddedPack(t *testing.T) {
 	}
 	if p.Name() != "agentgate-injection" || p.Version() == "" || len(p.rules) == 0 {
 		t.Errorf("pack = %s %s with %d rules", p.Name(), p.Version(), len(p.rules))
+	}
+	// Techniques that ATLAS 2026.12 has. Look a new one up before adding it here.
+	techniques := []string{"", "AML.T0050", "AML.T0051", "AML.T0054", "AML.T0055", "AML.T0072", "AML.T0077", "AML.T0085.003",
+		"AML.T0086", "AML.T0101", "AML.T0110"}
+	for r := range p.Rules() {
+		if !slices.Contains(techniques, r.Atlas) {
+			t.Errorf("%s: unknown technique %s", r.ID, r.Atlas)
+		}
 	}
 	again, err := Load(rules.Injection())
 	if err != nil || len(again.rules) != len(p.rules) {
