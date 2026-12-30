@@ -7,26 +7,38 @@ import (
 	"testing"
 )
 
-func TestGatewaySchema(t *testing.T) {
-	var doc struct {
-		Schema string `json:"$schema"`
-		ID     string `json:"$id"`
-	}
-	if err := json.Unmarshal(Gateway(), &doc); err != nil {
-		t.Fatalf("gateway.schema.json is not valid JSON: %v", err)
-	}
-	if doc.Schema != "https://json-schema.org/draft/2020-12/schema" {
-		t.Errorf("$schema = %q, want draft 2020-12", doc.Schema)
-	}
-	if doc.ID != GatewayURL {
-		t.Errorf("$id = %q, want %q", doc.ID, GatewayURL)
+var all = map[string]struct {
+	get func() []byte
+	id  string
+}{
+	"gateway.schema.json":         {Gateway, GatewayURL},
+	"injection-rules.schema.json": {InjectionRules, InjectionRulesURL},
+}
+
+func TestSchemas(t *testing.T) {
+	for file, tt := range all {
+		var doc struct {
+			Schema string `json:"$schema"`
+			ID     string `json:"$id"`
+		}
+		if err := json.Unmarshal(tt.get(), &doc); err != nil {
+			t.Fatalf("%s is not valid JSON: %v", file, err)
+		}
+		if doc.Schema != "https://json-schema.org/draft/2020-12/schema" {
+			t.Errorf("%s: $schema = %q, want draft 2020-12", file, doc.Schema)
+		}
+		if doc.ID != tt.id {
+			t.Errorf("%s: $id = %q, want %q", file, doc.ID, tt.id)
+		}
 	}
 }
 
-func TestGatewayReturnsCopy(t *testing.T) {
-	b := Gateway()
-	b[0] = 'x'
-	if Gateway()[0] == 'x' {
-		t.Error("Gateway returned the embedded slice, not a copy")
+func TestSchemasReturnCopies(t *testing.T) {
+	for file, tt := range all {
+		b := tt.get()
+		b[0] = 'x'
+		if tt.get()[0] == 'x' {
+			t.Errorf("%s: got the embedded slice, not a copy", file)
+		}
 	}
 }

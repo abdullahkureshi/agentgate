@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/abdullahkureshi/agentgate/main/schemas/injection-rules.schema.json",
+  "title": "AgentGate prompt injection rule pack",
+  "description": "The files in rules/injection: pack.yaml is the header, every other file holds rules. See docs/injection-rules.md.",
+  "anyOf": [{ "$ref": "#/$defs/header" }, { "$ref": "#/$defs/ruleFile" }],
+  "$defs": {
+    "header": {
+      "description": "pack.yaml",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "pack", "version"],
+      "properties": {
+        "schema": { "description": "Version of this format.", "const": 1 },
+        "pack": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+        "version": {
+          "description": "Semantic version of the content.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$"
+        },
+        "fragments": {
+          "description": "Parts of patterns. <name> in a pattern stands for the fragment. A fragment cannot use another fragment.",
+          "type": "object",
+          "maxProperties": 32,
+          "patternProperties": { "^[a-z]{1,12}$": { "type": "string", "minLength": 1, "maxLength": 512 } },
+          "additionalProperties": false
+        },
+        "quote_cues": {
+          "description": "Words that show that a quoted attack is an example.",
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/literal" }
+        }
+      }
+    },
+    "ruleFile": {
+      "description": "Every other file.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rules"],
+      "properties": {
+        "rules": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "$ref": "#/$defs/rule" } }
+      }
+    },
+    "literal": {
+      "description": "Text in normalised form: lower case, single spaces. 3 to 32 bytes.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "texts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "category", "description", "score", "scopes", "anchors", "pattern", "positive", "negative"],
+      "properties": {
+        "id": {
+          "description": "Unique. Never reused for another meaning.",
+          "type": "string",
+          "pattern": "^inj-[a-z]+-[0-9]{3}$"
+        },
+        "category": {
+          "enum": [
+            "instruction_override",
+            "role_impersonation",
+            "fake_markup",
+            "data_exfiltration",
+            "secrecy",
+            "tool_poisoning",
+            "hidden_text",
+            "credential_request",
+            "unsafe_command"
+          ]
+        },
+        "description": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "score": { "type": "number", "minimum": 0.3, "maximum": 1, "multipleOf": 0.01 },
+        "scopes": {
+          "description": "Where the rule applies.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["arguments", "result", "tools", "instructions"] }
+        },
+        "atlas": {
+          "description": "Technique in the MITRE ATLAS matrix. Left out when none fits.",
+          "type": "string",
+          "pattern": "^AML\\.T[0-9]{4}(\\.[0-9]{3})?$"
+        },
+        "quotable": {
+          "description": "Whether a quoted match beside a cue word scores less. The default is true, except in the categories fake_markup, data_exfiltration, tool_poisoning and credential_request, where true is an error.",
+          "type": "boolean"
+        },
+        "anchors": {
+          "description": "Every match of the pattern holds at least one literal of each group.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/literal" } }
+        },
+        "pattern": {
+          "description": "RE2 expression for normalised text, with fragments.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "positive": { "description": "Texts that this rule must match.", "$ref": "#/$defs/texts" },
+        "negative": { "description": "Similar texts that this rule must not match.", "$ref": "#/$defs/texts" }
+      }
+    }
+  }
+}
