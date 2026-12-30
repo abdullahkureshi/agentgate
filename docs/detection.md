@@ -94,7 +94,26 @@ Tests pin both lists, so a change in either has to change this page.
 
 ## Speed
 
-The scanner looks for keywords in one pass and runs an expression only around them. The goal is less than 2 ms at the 95th percentile for a 64 KiB result, normalisation included. On a laptop with an Intel Core i5-13420H, prose, code, JSON, logs, German and Urdu text, and base64 take 1.2 to 2.0 ms at the 95th percentile. Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB and up to about 1 s for 1 MiB. The limit for the expressions ends such a scan with a denial. Measure it on your machine:
+The scanner looks for keywords in one pass and runs an expression only around them. The goal is less than 2 ms at the 95th percentile for a 64 KiB result, normalisation included. **JSON and text outside ASCII do not reach it reliably yet.**
+
+Measured on a laptop with an Intel Core i5-13420H (Windows 11, Go 1.27) on battery, while other programs used 7 to 44 % of the processor. Each value is the 95th percentile of a run of one second, for 12 runs:
+
+| 64 KiB of | Median | Middle half of the runs | Runs under 2 ms |
+| --- | --- | --- | --- |
+| Logs | 1.23 ms | 1.20 to 1.28 ms | 11 of 12 |
+| Image | 1.27 ms | 1.18 to 2.79 ms | 9 of 12 |
+| Code | 1.33 ms | 1.29 to 1.47 ms | 10 of 12 |
+| Prose | 1.35 ms | 1.21 to 1.54 ms | 10 of 12 |
+| Base64 text | 1.48 ms | 1.45 to 1.62 ms | 11 of 12 |
+| German and Urdu | 2.05 ms | 1.82 to 4.21 ms | 5 of 12 |
+| JSON as text | 2.11 ms | 1.99 to 2.22 ms | 4 of 12 |
+| JSON in `structuredContent` | 2.14 ms | 1.99 to 2.82 ms | 4 of 12 |
+
+With less running beside it (2 to 13 %), 12 more runs gave a median of 1.94 ms for German and Urdu, 2.01 ms for JSON as text and 2.17 ms for `structuredContent`; 7, 6 and 5 of them were under 2 ms.
+
+The median call takes 0.6 to 1.6 ms. The clock of the processor matters as much as the text: on this laptop the same work takes more than twice as long when the clock is low.
+
+Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB and about 1 to 2 s for 1 MiB. The limit for the expressions ends such a scan with a denial. Measure it on your machine:
 
 ```bash
 go test ./internal/detect -run '^$' -bench .
