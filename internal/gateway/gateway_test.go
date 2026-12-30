@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -150,7 +151,12 @@ func TestRunStdio(t *testing.T) {
 				}
 			}
 			log := s.stderr.String()
-			for _, want := range []string{`"msg":"gateway started"`, `"TOKEN"`, "no detector is on", `"audit_file"`} {
+			// Not the directory of the client.
+			directory, err := json.Marshal(filepath.Dir(s.options.Config))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{`"directory":` + string(directory), `"msg":"gateway started"`, `"TOKEN"`, "no detector is on", `"audit_file"`} {
 				if !strings.Contains(log, want) {
 					t.Errorf("the log has no %s:\n%s", want, log)
 				}
