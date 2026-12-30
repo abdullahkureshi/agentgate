@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,8 +18,10 @@ import (
 	"github.com/abdullahkureshi/agentgate/internal/proxy/relay"
 )
 
-// clientQueue is how many messages wait for a client that reads slowly.
-const clientQueue = 16
+const (
+	clientQueue = 16 // messages that wait for a client that reads slowly
+	clientAhead = 32 // messages of the client that wait behind a notification
+)
 
 // ErrServerEnded is what Serve returns when the MCP server is gone.
 var ErrServerEnded = errors.New("stdio: the MCP server ended")
@@ -57,6 +60,11 @@ type client struct {
 	runs    sync.WaitGroup // messages in the pipeline
 	sends   sync.WaitGroup // the same, until the answer was handed over
 	running atomic.Int64   // as many as runs
+
+	// Used only by receive and what it calls.
+	in     <-chan received // nil after the end of the input
+	ahead  []received      // read, but not handled yet
+	closed time.Time       // when the end of the input was read
 }
 
 // Serve relays messages until the client closes In, Out fails, ctx ends or Ended is
@@ -97,12 +105,13 @@ func Serve(ctx context.Context, o ServeOptions) error {
 	calls, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 
+	c.in = c.read(open)
 	c.receive(open, calls)
 	var cause error // nil: the client closed its side
-	if open.Err() != nil {
+	if c.closed.IsZero() {
 		cause = context.Cause(open)
 	}
-	c.log.Info("the connection ends", "reason", reason(cause), "running_calls", c.running.Load())
+	c.log.Info("the connection ends", "reason", reason(cause), "running_calls", c.running.Load(), "dropped_messages", len(c.ahead))
 	c.finish(ctx, cancel)
 	if errors.Is(cause, ErrServerEnded) {
 		return ErrServerEnded
@@ -128,9 +137,8 @@ type received struct {
 	err     error
 }
 
-// receive handles the messages of the client in their order until open or the
-// input ends.
-func (c *client) receive(open, calls context.Context) {
+// read returns the lines of the client. It stops after an error, or when open ends.
+func (c *client) read(open context.Context) <-chan received {
 	in := make(chan received)
 	go func() {
 		lines := newLineReader(c.o.In, c.o.Limits.MaxMessageBytes)
@@ -147,50 +155,91 @@ func (c *client) receive(open, calls context.Context) {
 			}
 		}
 	}()
-	for {
-		select {
-		case <-open.Done():
+	return in
+}
+
+// receive handles the messages of the client in their order until open ends, or
+// until the input has ended and every message before that was handled. For the
+// messages there is only the time to drain.
+func (c *client) receive(open, calls context.Context) {
+	open, stop := context.WithCancel(open)
+	defer stop()
+	for open.Err() == nil {
+		switch {
+		case len(c.ahead) > 0:
+			r := c.ahead[0]
+			c.ahead = slices.Delete(c.ahead, 0, 1)
+			c.message(open, calls, r, stop)
+		case c.in == nil:
 			return
-		case r := <-in:
-			if open.Err() != nil { // both were ready
-				return
+		default:
+			select {
+			case r := <-c.in:
+				c.take(r, stop)
+			case <-open.Done():
 			}
-			if r.err != nil {
-				// Text without a line feed is no message.
-				if !errors.Is(r.err, io.EOF) {
-					c.log.Warn("cannot read from the client", "error", r.err)
-				}
-				return
-			}
-			c.message(open, calls, r)
 		}
 	}
 }
 
-// message handles one line. It waits only for the client to take a refusal, and
-// for a notification to reach the server.
-func (c *client) message(open, calls context.Context, r received) {
+// take keeps a line for message. When there is no room, it refuses the line. It
+// never waits, so that the end of the input is always noticed.
+func (c *client) take(r received, stop func()) {
 	switch {
-	case r.tooLong:
-		c.refuse(open, jsonrpc.RejectSize(c.o.Limits.MaxMessageBytes))
-		return
-	case blank(r.line):
-		return
-	}
-	parsed, err := jsonrpc.Parse(r.line, c.o.Limits)
-	if err != nil {
-		var rej *jsonrpc.Rejection
-		if !errors.As(err, &rej) { // cannot happen
-			rej = &jsonrpc.Rejection{Err: jsonrpc.InternalError()}
+	case r.err != nil: // text without a line feed is no message
+		if !errors.Is(r.err, io.EOF) {
+			c.log.Warn("cannot read from the client", "error", r.err)
 		}
-		c.refuse(open, rej.Response())
-		return
+		c.in, c.closed = nil, time.Now()
+		time.AfterFunc(c.o.times.drain, stop)
+	case len(c.ahead) < clientAhead:
+		c.ahead = append(c.ahead, r)
+	default:
+		m, refusal := c.parse(r)
+		if m != nil {
+			refusal = c.o.Session.Refuse(m)
+		}
+		if refusal == nil {
+			return
+		}
+		if b, err := line(refusal); err != nil || !offer(c.w.queue, b) {
+			c.log.Warn("a refusal was dropped, because the client does not read")
+		}
 	}
-	if parsed.IsBatch() {
-		c.refuse(open, jsonrpc.RejectBatch())
-		return
+}
+
+// parse returns the message in a line, or the refusal, or neither for a blank line.
+func (c *client) parse(r received) (jsonrpc.Message, *jsonrpc.Response) {
+	if !r.tooLong && blank(r.line) {
+		return nil, nil
 	}
-	call, refusal := c.o.Session.Begin(parsed.Message, c.o.Credentials, c.progress)
+	refusal := jsonrpc.RejectSize(c.o.Limits.MaxMessageBytes)
+	if !r.tooLong {
+		parsed, err := jsonrpc.Parse(r.line, c.o.Limits)
+		var rej *jsonrpc.Rejection
+		switch {
+		case errors.As(err, &rej):
+			refusal = rej.Response()
+		case err != nil: // cannot happen
+			refusal = (&jsonrpc.Rejection{Err: jsonrpc.InternalError()}).Response()
+		case parsed.IsBatch():
+			refusal = jsonrpc.RejectBatch()
+		default:
+			return parsed.Message, nil
+		}
+	}
+	c.log.Info("refused a line of the client that is no MCP message", "code", refusal.Error.Code)
+	return nil, refusal
+}
+
+// message handles one line. It waits only for the client to take a refusal, and
+// for a notification to reach the server. During the second wait it reads on.
+func (c *client) message(open, calls context.Context, r received, stop func()) {
+	m, refusal := c.parse(r)
+	var call *relay.Call
+	if m != nil {
+		call, refusal = c.o.Session.Begin(m, c.o.Credentials, c.progress)
+	}
 	if refusal != nil {
 		c.send(open, refusal)
 	}
@@ -201,9 +250,15 @@ func (c *client) message(open, calls context.Context, r received) {
 	if !call.Inline() {
 		return
 	}
-	select {
-	case <-done:
-	case <-open.Done(): // finish waits for it
+	for {
+		select {
+		case <-done:
+			return
+		case <-open.Done(): // finish waits for it
+			return
+		case r := <-c.in:
+			c.take(r, stop)
+		}
 	}
 }
 
@@ -229,12 +284,6 @@ func (c *client) start(calls context.Context, call *relay.Call) <-chan struct{} 
 	return done
 }
 
-// refuse answers a line that is no message.
-func (c *client) refuse(open context.Context, resp *jsonrpc.Response) {
-	c.log.Info("refused a line of the client that is no MCP message", "code", resp.Error.Code)
-	c.send(open, resp)
-}
-
 func (c *client) send(ctx context.Context, resp *jsonrpc.Response) {
 	b, err := line(resp)
 	if err != nil { // the relay has checked every part of it
@@ -252,14 +301,19 @@ func (c *client) progress(n *jsonrpc.Notification) {
 }
 
 // finish waits for the running calls and for their answers to be written, both
-// with a limit. When ctx has ended, it cancels the calls at once.
+// with a limit. When ctx has ended, it cancels the calls at once. The time to drain
+// began with the end of the input.
 func (c *client) finish(ctx context.Context, cancel func()) {
 	ended := make(chan struct{})
 	go func() {
 		c.runs.Wait()
 		close(ended)
 	}()
-	if !within(c.o.times.drain, ended, ctx.Done()) {
+	drain := c.o.times.drain
+	if !c.closed.IsZero() {
+		drain -= time.Since(c.closed)
+	}
+	if !within(drain, ended, ctx.Done()) {
 		cancel()
 		if !within(c.o.times.finish, ended, nil) {
 			c.log.Error("calls do not end; the audit log can miss their events", "calls", c.running.Load())

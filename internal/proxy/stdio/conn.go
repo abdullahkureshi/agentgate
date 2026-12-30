@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/abdullahkureshi/agentgate/internal/pipeline"
 	"github.com/abdullahkureshi/agentgate/internal/proxy/jsonrpc"
@@ -19,6 +20,11 @@ import (
 const (
 	controlQueue = 64  // cancellations and answers to the server
 	maxBadLines  = 100 // then the server counts as broken
+
+	// defaultStall is how long the server may leave a message in the pipe.
+	defaultStall = 90 * time.Second
+	// lastOutput is how long a server that takes no more messages may still send.
+	lastOutput = time.Second
 )
 
 var (
@@ -33,7 +39,8 @@ type conn struct {
 	answer func(*jsonrpc.Request) *jsonrpc.Response
 	log    *slog.Logger
 	w      *writer
-	done   chan struct{} // closed when nothing more comes from the server
+	eof    chan struct{} // closed when nothing more is read from the server
+	done   chan struct{} // closed when the connection cannot be used any more
 
 	mu      sync.Mutex
 	ended   bool
@@ -64,17 +71,38 @@ type reply struct {
 	err  error
 }
 
-// newConn starts to read from r and closes w when it ends.
-func newConn(w io.WriteCloser, r io.Reader, limits jsonrpc.Limits, answer func(*jsonrpc.Request) *jsonrpc.Response, log *slog.Logger) *conn {
+// newConn starts to read from r and closes w when it ends. The connection ends with
+// r, and when the server closes w or takes nothing from it for the time stall (0:
+// defaultStall).
+func newConn(w io.WriteCloser, r io.Reader, limits jsonrpc.Limits, stall time.Duration, answer func(*jsonrpc.Request) *jsonrpc.Response, log *slog.Logger) *conn {
 	if limits.MaxMessageBytes <= 0 {
 		limits.MaxMessageBytes = jsonrpc.DefaultMaxMessageBytes
 	}
+	if stall <= 0 {
+		stall = defaultStall
+	}
 	c := &conn{
-		limits: limits, answer: answer, log: log, w: newWriter(w, 0, controlQueue), done: make(chan struct{}),
+		limits: limits, answer: answer, log: log, eof: make(chan struct{}), done: make(chan struct{}),
 		waiting: make(map[string]*waiter), tokens: make(map[string]*waiter),
 	}
+	c.w = newWriter(&stallWriter{WriteCloser: w, limit: stall, stalled: func() { c.end("it does not read") }}, 0, controlQueue)
 	go c.read(r)
+	go c.watchWriter()
 	return c
+}
+
+// watchWriter ends the connection when writing failed. A server that crashed can
+// have written answers just before, and the reader may not have them yet.
+func (c *conn) watchWriter() {
+	<-c.w.done
+	if c.w.err == nil { // closed by the gateway
+		return
+	}
+	select {
+	case <-c.eof:
+	case <-time.After(lastOutput):
+		c.end("it closed its input")
+	}
 }
 
 // line encodes a message with its line feed.
@@ -185,6 +213,7 @@ func intID(id jsonrpc.ID) (int64, bool) {
 // read handles what the server writes until its output ends or is unusable. It
 // waits for nothing else.
 func (c *conn) read(r io.Reader) {
+	defer close(c.eof)
 	lines := newLineReader(r, c.limits.MaxMessageBytes)
 	for {
 		b, tooLong, err := lines.next()
@@ -196,20 +225,25 @@ func (c *conn) read(r io.Reader) {
 			break
 		}
 	}
-	c.end()
+	c.end("")
 }
 
-// end fails the calls that wait and closes done.
-func (c *conn) end() {
+// end fails the calls that wait and closes done. unusable says what is wrong with a
+// server that still lives; empty when it ended the connection itself.
+func (c *conn) end(unusable string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ended {
 		return
 	}
+	if unusable != "" { // before done, because the gateway can exit after it
+		c.log.Error("the MCP server takes no more messages, so the connection ends", "reason", unusable)
+	}
 	c.ended = true
 	for _, w := range c.waiting {
 		c.finish(w, reply{err: errEnded})
 	}
+	c.w.close() // also frees those that wait for a stuck writer
 	close(c.done)
 }
 

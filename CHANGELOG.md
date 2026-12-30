@@ -39,7 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `docs/audit.md`: event format, sinks, verification, and what an unkeyed hash chain does not prove (T-07).
 - `agentgate stdio --config <file>` runs one MCP server on stdio behind the gateway. A client such as Claude Code starts it in place of the server. It checks the agent's key and the access rules and writes an audit event for every call, for MCP 2025-06-18, 2025-11-25 and 2026-07-28. It does not check the content of calls and results yet. The key comes from `AGENTGATE_KEY` or `--key-file` and never reaches the MCP server (T-05).
 - The gateway does not start with a setting that this version cannot honour, for example a required detector, a policy bundle or the `stdout` audit sink on stdio (T-05).
-- The MCP server runs without a shell, with a short list of environment variables, and is ended together with every process it started, on Linux, macOS and Windows. Its standard error goes to the gateway's log, bounded and escaped. When it ends, the gateway ends with exit code 1 (T-05).
+- The MCP server runs without a shell, with a short list of environment variables, and is ended together with every process it started, on Linux, macOS and Windows. Its standard error goes to the gateway's log, bounded and escaped. When it ends or takes no more messages, the gateway ends with exit code 1 (T-05).
 - Configuration: `upstreams[].env` and `upstreams[].cwd` for stdio servers, `audit.file.dir` for one audit file per process, and `limits.max_request_bytes`, `max_response_bytes` and `max_concurrent_calls` (T-05).
 - Guide `docs/clients/claude-code.md`, `examples/stdio.yaml` and ADR-006 on the stdio gateway process (T-05).
 - CI job that runs the tests on Windows (T-05).

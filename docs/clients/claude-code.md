@@ -108,7 +108,7 @@ Exit codes: 0 when the client or a signal ended the gateway, 2 when the command 
 
 Good to know:
 
-- **The gateway ends when the MCP server ends**, with exit code 1. It never starts the server again. Reconnect with `/mcp`.
+- **The gateway ends when the MCP server ends**, or when the server takes no more messages, with exit code 1. It never starts the server again. Reconnect with `/mcp`.
 - **The MCP server does not get your whole environment.** It gets a [short list of variables](../configuration.md#upstreams) and what `upstreams[].env` names. The key of the agent is never passed on.
 - **It runs in the directory of `gateway.yaml`**, not in your project. Set `upstreams[].cwd` to change that.
 - **Audit files stay.** Each start makes a new file in `audit.file.dir`, and the gateway never deletes one.

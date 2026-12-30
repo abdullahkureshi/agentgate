@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -48,6 +49,8 @@ const (
 	ignoreEOF     = "ignore-eof"     // goes on after the end of stdin and SIGTERM
 	orphan        = "orphan"         // the grandchild itself
 	printToken    = "print-token"    // writes the variable TOKEN to stderr
+	stopReading   = "stop-reading"   // reads nothing after initialize
+	closeInput    = "close-input"    // closes stdin after initialize and goes on
 )
 
 type message struct {
@@ -212,6 +215,13 @@ func (s *server) handle(m message) {
 			return
 		}
 		s.result(m.ID, `{"protocolVersion":"`+p.ProtocolVersion+`","capabilities":{"tools":{"listChanged":true}},"serverInfo":{"name":"mcpserver","version":"1"}}`)
+		if s.modes[closeInput] {
+			check(os.Stdin.Close())
+			fmt.Fprintln(os.Stderr, "stdin is closed, going on")
+		}
+		for s.modes[closeInput] || s.modes[stopReading] {
+			time.Sleep(time.Hour) // select {} is a deadlock when nothing else runs
+		}
 	case "ping":
 		s.result(m.ID, `{}`)
 	case "tools/list":

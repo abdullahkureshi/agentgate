@@ -3,6 +3,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +27,11 @@ const (
 	flushLogLimit   = 200 * time.Millisecond
 )
 
+// stallMargin is how much longer than one request a message may wait in the pipe
+// until the MCP server counts as broken. A server that does one thing after the other
+// reads nothing during a call, and can need this long to start.
+const stallMargin = 30 * time.Second
+
 // StdioOptions configures RunStdio.
 type StdioOptions struct {
 	Config  string // path of gateway.yaml
@@ -36,6 +42,8 @@ type StdioOptions struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer // MCP messages, and the log
 	Environ        []string  // like os.Environ
+
+	margin time.Duration // zero: stallMargin
 }
 
 // RunStdio is a gateway for one client on stdin and stdout and one MCP server that
@@ -100,7 +108,8 @@ func RunStdio(ctx context.Context, o StdioOptions) (err error) {
 
 	era := relay.NewEra(nil)
 	process, err := stdio.Start(server.command, stdio.ProcessOptions{
-		Limits: jsonrpc.Limits{MaxMessageBytes: cfg.Limits.MaxResponseBytes}, Answer: era.Answer, Secrets: server.secrets, Logger: log,
+		Limits: jsonrpc.Limits{MaxMessageBytes: cfg.Limits.MaxResponseBytes}, Stall: cfg.RequestTimeout() + cmp.Or(o.margin, stallMargin),
+		Answer: era.Answer, Secrets: server.secrets, Logger: log,
 	})
 	if err != nil {
 		return err

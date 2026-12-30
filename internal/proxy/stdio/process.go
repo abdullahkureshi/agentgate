@@ -32,6 +32,7 @@ type Command struct {
 type ProcessOptions struct {
 	Limits  jsonrpc.Limits                           // for messages of the server
 	Answer  func(*jsonrpc.Request) *jsonrpc.Response // answers the server's requests; must not block
+	Stall   time.Duration                            // how long the server may leave a message unread; 0: 90 s
 	Secrets []string                                 // not shown in the log
 	Logger  *slog.Logger                             // nil: slog.Default()
 }
@@ -117,7 +118,7 @@ func Start(c Command, o ProcessOptions) (*Process, error) {
 		p.closeOwn()
 		return nil, fmt.Errorf("stdio: cannot start the MCP server: %w", err)
 	}
-	proc.conn = newConn(p.in, p.out, o.Limits, o.Answer, o.Logger)
+	proc.conn = newConn(p.in, p.out, o.Limits, o.Stall, o.Answer, o.Logger)
 	go proc.watch(p.out, p.err, newStderrLog(o.Logger, o.Secrets, time.Now))
 	return proc, nil
 }
@@ -190,7 +191,9 @@ func (p *Process) run(cmd *exec.Cmd, started chan<- error) {
 
 	_ = cmd.Wait() // the state says all
 	// What the server has started ends with it, or it would keep the pipes open.
-	// On Unix the ID of the group stays taken as long as a process is in it.
+	// On Unix the ID of the group stays taken as long as a process is in it. When the
+	// group is empty, the system could give its ID to a new group before kill. That
+	// needs all other IDs to be used up within microseconds, so it is accepted.
 	p.mu.Lock()
 	p.tree.kill()
 	p.tree.free()
@@ -215,7 +218,7 @@ func (p *Process) watch(stdout, stderr *os.File, text *stderrLog) {
 	for _, open := range []struct {
 		done <-chan struct{}
 		file io.Closer
-	}{{p.conn.done, stdout}, {copied, stderr}} {
+	}{{p.conn.eof, stdout}, {copied, stderr}} {
 		select {
 		case <-open.done:
 			_ = open.file.Close()
@@ -225,7 +228,7 @@ func (p *Process) watch(stdout, stderr *os.File, text *stderrLog) {
 			go func() { _ = open.file.Close() }() // can block as long as the read
 		}
 	}
-	p.conn.end()
+	p.conn.end("")
 	p.conn.w.close()
 	p.log.Info("connection to the MCP server closed", "dropped", p.conn.statistics())
 }
@@ -240,8 +243,9 @@ func (p *Process) Notify(ctx context.Context, n *jsonrpc.Notification) error {
 	return p.conn.Notify(ctx, n)
 }
 
-// Done is closed when the server sends no more messages: it has ended, closed its
-// output or wrote too much that is no message. Then call Stop.
+// Done is closed when the server cannot be used any more: it has ended, closed its
+// output or its input, stopped reading, or wrote too much that is no message. Then
+// call Stop.
 func (p *Process) Done() <-chan struct{} { return p.conn.done }
 
 // Stop ends the server: first by closing its input, then on Unix with SIGTERM, then

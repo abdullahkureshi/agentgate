@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 )
 
 var errClosed = errors.New("stdio: the connection is closed")
@@ -70,6 +71,8 @@ func (w *writer) send(ctx context.Context, b []byte) error {
 		return nil
 	case <-w.done:
 		return errClosed
+	case <-w.closing: // the writer can be stuck in a message
+		return errClosed
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -87,3 +90,27 @@ func offer(to chan<- []byte, b []byte) bool {
 
 // close ends the writer after the queued messages. It does not wait.
 func (w *writer) close() { w.closeOnce.Do(func() { close(w.closing) }) }
+
+// writePart is how much a stallWriter writes at once. The reader has to take one
+// part within the limit, not the whole message.
+const writePart = 16 << 10
+
+// stallWriter calls stalled when a part is not taken within limit. The write goes on:
+// a pipe has no way to end it.
+type stallWriter struct {
+	io.WriteCloser
+	limit   time.Duration
+	stalled func()
+}
+
+func (s *stallWriter) Write(b []byte) (n int, err error) {
+	timer := time.AfterFunc(s.limit, s.stalled)
+	defer timer.Stop()
+	for n < len(b) && err == nil {
+		timer.Reset(s.limit)
+		var m int
+		m, err = s.WriteCloser.Write(b[n:min(n+writePart, len(b))])
+		n += m
+	}
+	return n, err
+}

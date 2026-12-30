@@ -324,6 +324,30 @@ func TestInitializeEnded(t *testing.T) {
 	contains(t, b.exchange(initialize), `"id":0,"result":`)
 }
 
+// TestRefuse: messages that the transport cannot keep. Nothing runs and nothing is
+// recorded.
+func TestRefuse(t *testing.T) {
+	started := make(chan string, 1)
+	b := newBench(t, hang(started), nil)
+	b.exchange(initialize)
+	running := b.start(legacyTool("1"))
+	receive(t, "call", started)
+	refuse := func(raw string) string { return text(t, b.session.Refuse(parse(t, raw))) }
+	contains(t, refuse(legacyTool("2")), `"id":2,"error":{"code":-31001`, `"rule":"gateway.too_many_calls"`)
+	contains(t, refuse(legacyTool("1")), `"id":null,"error":{"code":-32600`) // or it would answer the first one
+	for _, raw := range []string{initialized, cancelOf("1"), `{"jsonrpc":"2.0","id":1,"result":{}}`} {
+		if got := refuse(raw); got != "" {
+			t.Errorf("answer to %s: %s", raw, got)
+		}
+	}
+	contains(t, b.log.String(), "too many messages are waiting")
+	if len(b.audit.all()) != 1 || b.link.count("tools/call") != 1 {
+		t.Errorf("audit = %q", b.audit.all())
+	}
+	b.exchange(cancelOf("1"))
+	receive(t, "end", running)
+}
+
 func TestUpstreamErrors(t *testing.T) {
 	var answer func() (*jsonrpc.Response, error)
 	b := newBench(t, func(ctx context.Context, r Request) (*jsonrpc.Response, error) {

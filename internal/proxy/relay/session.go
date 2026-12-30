@@ -132,6 +132,28 @@ func (s *Session) Begin(m jsonrpc.Message, creds pipeline.Credentials, progress 
 	return c, nil
 }
 
+// Refuse takes a message in place of Begin when the transport has no room to keep it
+// until its turn. A request gets the answer for "no free slot"; everything else is
+// dropped, and the result is nil. Like the refusals of Begin, this is in the log and
+// not in the audit trail.
+func (s *Session) Refuse(m jsonrpc.Message) *jsonrpc.Response {
+	c := &Call{session: s, traceID: randomID()}
+	req, isRequest := m.(*jsonrpc.Request)
+	if isRequest {
+		c.id = req.ID
+	}
+	c.logRefusal(proxy.CodeBlocked, "too many messages are waiting")
+	if !isRequest {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running[c.id.Key()] != nil {
+		return &jsonrpc.Response{ID: jsonrpc.NullID(), Error: proxy.DuplicateID()}
+	}
+	return &jsonrpc.Response{ID: c.id, Error: proxy.Busy(c.traceID)}
+}
+
 // snapshot returns the connection as it is now, without the MCP server. The caller
 // holds the lock.
 func (s *Session) snapshot() proxy.Conn {

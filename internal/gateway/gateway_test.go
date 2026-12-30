@@ -50,6 +50,7 @@ func writeFile(t *testing.T, name, text string) string {
 type setup struct {
 	key, auditDir string
 	stdout        *io.PipeReader
+	stdoutEnd     *io.PipeWriter
 	stdin         *io.PipeWriter
 	stderr        *buffer
 	options       StdioOptions
@@ -86,7 +87,7 @@ audit: { sinks: [file], file: { dir: '%s' } }
 %s`, fixtures.MCPServer(t), args, hash, s.auditDir, extra))
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	s.stdin, s.stdout = inW, outR
+	s.stdin, s.stdout, s.stdoutEnd = inW, outR, outW
 	t.Cleanup(func() { _, _ = inW.Close(), outR.Close() })
 	s.options = StdioOptions{
 		Config: path, Version: "v1-test", Stdin: inR, Stdout: outW, Stderr: s.stderr,
@@ -108,7 +109,11 @@ func wait(t *testing.T, done <-chan error) error {
 
 func (s *setup) run(ctx context.Context) <-chan error {
 	done := make(chan error, 1)
-	go func() { done <- RunStdio(ctx, s.options) }()
+	go func() {
+		err := RunStdio(ctx, s.options)
+		_ = s.stdoutEnd.Close() // or a test that reads would hang
+		done <- err
+	}()
 	return done
 }
 
@@ -189,6 +194,30 @@ func TestRunStdioEnds(t *testing.T) {
 		}
 		if err := wait(t, done); !errors.Is(err, stdio.ErrServerEnded) {
 			t.Errorf("RunStdio = %v", err)
+		}
+	})
+	t.Run("server that stops reading", func(t *testing.T) {
+		s := newSetup(t, `, --mode, "stop-reading"`, "request_timeout_seconds: 3")
+		s.options.margin = time.Millisecond
+		done := s.run(context.Background())
+		out := bufio.NewReader(s.stdout)
+		for _, m := range [][2]string{
+			{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`, `"result":`},
+			// It does not fit into the pipe.
+			{`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"a":"` + strings.Repeat("x", 300_000) + `"}}}`, `"id":2,"error":`},
+		} {
+			if _, err := io.WriteString(s.stdin, m[0]+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := out.ReadString('\n'); err != nil || !strings.Contains(got, m[1]) {
+				t.Errorf("got %s, %v, want %s", got, err, m[1])
+			}
+		}
+		if err := wait(t, done); !errors.Is(err, stdio.ErrServerEnded) {
+			t.Errorf("RunStdio = %v", err)
+		}
+		if !strings.Contains(s.stderr.String(), "it does not read") {
+			t.Errorf("the log misses the reason:\n%s", s.stderr)
 		}
 	})
 	t.Run("before the start", func(t *testing.T) {

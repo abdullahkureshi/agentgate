@@ -10,8 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/abdullahkureshi/agentgate/internal/identity"
 	"github.com/abdullahkureshi/agentgate/tests/fixtures"
@@ -96,6 +98,50 @@ func TestStdioSizeLimits(t *testing.T) {
 	c.close(0)
 	if n := strings.Count(c.received(), `"tools/call"`); n != 2 {
 		t.Errorf("%d calls reached the MCP server, want 2", n)
+	}
+}
+
+// TestStdioEndsWhileServerDoesNotRead: the pipe to the MCP server is full, and the
+// client has sent more messages before it closed its input. The time to end does not
+// depend on their number.
+func TestStdioEndsWhileServerDoesNotRead(t *testing.T) {
+	c := startClient(t, stdioSetup{era: "legacy", mode: "stop-reading"})
+	c.write(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`)
+	c.want(`"id":0,"result":`)
+	c.write(stdioCall(1, "echo", `{"a":"`+strings.Repeat("x", 300_000)+`"}`, ""))
+	for range 500 {
+		c.write(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	}
+	begin := time.Now()
+	_ = c.in.Close()
+	c.want(`"id":1,"error":`, "request cancelled")
+	c.close(0)
+	took := time.Since(begin)
+	t.Logf("the end took %s", took)
+	if took > 9*time.Second { // 2.1 s, on Unix up to 3.1 s; one notification alone would wait 10 s
+		t.Error("the end was held up")
+	}
+	c.alive.WaitEnded(1)
+	// Notifications can overtake the call, so some of them reach the pipe.
+	if events := c.events(); !slices.Contains(events, "tools/call deny gateway.cancelled echo") {
+		t.Errorf("the call has no event: %q", events)
+	}
+}
+
+// TestStdioServerClosesInput: the MCP server lives but takes no more messages, so
+// the gateway ends and the client can start it again.
+func TestStdioServerClosesInput(t *testing.T) {
+	c := startClient(t, stdioSetup{era: "legacy", mode: "close-input"})
+	c.write(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`)
+	c.want(`"id":0,"result":`)
+	c.waitLog("stdin is closed", 1)
+	c.write(stdioCall(1, "echo", "{}", ""))
+	c.want(`"id":1,"error":{"code":-31001`, "upstream.unavailable")
+	c.waitExit(1) // by itself
+	c.alive.WaitEnded(1)
+	c.wantEvents("initialize allow", "tools/call upstream_error upstream.unavailable echo")
+	if !strings.Contains(c.log.String(), "agentgate: stdio: the MCP server ended") {
+		t.Error("the reason is not on stderr")
 	}
 }
 

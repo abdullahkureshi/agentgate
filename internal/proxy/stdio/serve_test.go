@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/abdullahkureshi/agentgate/internal/pipeline"
@@ -61,17 +62,19 @@ func (allowAll) Handle(_ context.Context, cc *pipeline.CallContext) (pipeline.De
 	return pipeline.Allow(), nil
 }
 
-// audit counts events. When stuck is set, it waits for it with no regard to ctx.
+// audit counts events. When stuck is set, it closes reached and waits for stuck with
+// no regard to ctx.
 type audit struct {
-	mu     sync.Mutex
-	events []string
-	stuck  chan struct{}
+	mu             sync.Mutex
+	events         []string
+	reached, stuck chan struct{}
 }
 
 func (*audit) Name() string                { return "audit" }
 func (*audit) Ready(context.Context) error { return nil }
 func (a *audit) Record(_ context.Context, cc *pipeline.CallContext, out pipeline.Outcome) error {
 	if a.stuck != nil && cc.Method == "tools/call" {
+		close(a.reached)
 		<-a.stuck
 	}
 	a.mu.Lock()
@@ -322,6 +325,99 @@ func TestServeStuckNotification(t *testing.T) {
 	}
 }
 
+// TestServeEndDuringNotification: the server takes no messages, so notifications
+// wait, more of them than the gateway keeps. The client closes its input, and Serve
+// ends within its own times. The clock is a fake one.
+func TestServeEndDuringNotification(t *testing.T) {
+	for _, waiting := range []int{0, 1, 4, clientAhead, 10 * clientAhead} {
+		t.Run(fmt.Sprint(waiting), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := serve(t, &fakeLink{notify: func(ctx context.Context) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}}, func(_ *gateway, o *ServeOptions) { o.times = defaultServeTimes })
+				g.open() // the first notification
+				for range waiting {
+					g.write(initialized)
+				}
+				synctest.Wait()
+				begin := time.Now()
+				_ = g.in.Close()
+				g.wantEnd(nil)
+				if took := time.Since(begin); took != defaultServeTimes.drain {
+					t.Errorf("the end took %s, want %s", took, defaultServeTimes.drain)
+				}
+				if n := g.audit.count("notifications/initialized gateway.cancelled"); n != 1 {
+					t.Errorf("%d notifications have an event, want the one that ran", n)
+				}
+			})
+		})
+	}
+}
+
+// TestServeAhead: messages behind a notification that waits keep their order. Those
+// that the gateway has no room for are refused, and the memory stays bounded.
+func TestServeAhead(t *testing.T) {
+	release, called := make(chan struct{}), make(chan struct{}, clientAhead)
+	g := serve(t, &fakeLink{
+		notify: func(context.Context) error {
+			<-release
+			return nil
+		},
+		call: func(_ context.Context, r relay.Request) (*jsonrpc.Response, error) {
+			called <- struct{}{}
+			return &jsonrpc.Response{ID: r.Message.ID, Result: []byte(`{"content":[]}`)}, nil
+		},
+	}, nil)
+	g.open()
+	g.write(toolCall(1))
+	for range clientAhead - 1 {
+		g.write(`{"jsonrpc":"2.0","id":9,"result":{}}`) // has no effect
+	}
+	g.write(initialized, toolCall(2), "not json", "")
+	g.want(`"id":2,"error":`, "gateway.too_many_calls")
+	g.want(`"id":null,"error":{"code":-32700`)
+	if len(called) != 0 {
+		t.Error("a call was faster than the notification before it")
+	}
+	close(release)
+	g.want(`"id":1,"result":`)
+	_ = g.in.Close()
+	g.wantEnd(nil)
+	if n := g.audit.count("tools/call "); n != 1 {
+		t.Errorf("%d calls ran, want 1", n)
+	}
+}
+
+// TestServeAheadBeforeTheEnd: what the client sent before it closed its input still
+// runs, when the server takes the notification in time.
+func TestServeAheadBeforeTheEnd(t *testing.T) {
+	release := make(chan struct{})
+	g := serve(t, &fakeLink{notify: func(context.Context) error {
+		<-release
+		return nil
+	}}, nil)
+	g.open()
+	g.write(toolCall(1))
+	_ = g.in.Close()
+	close(release)
+	g.want(`"id":1,"result":`)
+	g.wantEnd(nil)
+}
+
+// TestServeStopsTaking: after the end, a message that has arrived does not start.
+func TestServeStopsTaking(t *testing.T) {
+	in := make(chan received, 1)
+	in <- received{line: []byte(toolCall(1))}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := &client{in: in} // without a session, so that a message would panic
+	c.receive(ctx, context.Background())
+	if len(in) != 1 {
+		t.Error("a message was taken after the end")
+	}
+}
+
 // TestServeClientDoesNotRead: a client that takes no answers uses up its queue and
 // its slots, and cannot hold up the end.
 func TestServeClientDoesNotRead(t *testing.T) {
@@ -375,13 +471,13 @@ func TestServeClientGone(t *testing.T) {
 // and the log says that an event can be missing.
 func TestServeStuckCall(t *testing.T) {
 	g := serve(t, &fakeLink{}, func(g *gateway, o *ServeOptions) {
-		g.audit.stuck = make(chan struct{})
+		g.audit.reached, g.audit.stuck = make(chan struct{}), make(chan struct{})
 		o.times = serveTimes{drain: hour, finish: time.Millisecond, write: time.Millisecond}
 	})
 	defer close(g.audit.stuck)
 	g.open()
-	g.write(toolCall(1), "") // with the blank line, the call has begun
-	g.write("")
+	g.write(toolCall(1))
+	receive(t, "event", g.audit.reached)
 	g.stop()
 	g.wantEnd(nil)
 	if !strings.Contains(g.log.String(), "calls do not end") {

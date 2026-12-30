@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/abdullahkureshi/agentgate/internal/mcp"
@@ -65,14 +66,16 @@ type server struct {
 	in   *bufio.Reader
 	out  *io.PipeWriter
 	log  *syncBuffer
+
+	stdin *io.PipeReader // what in reads from
 }
 
 func newServer(t *testing.T, limits jsonrpc.Limits) *server {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	s := &server{t: t, in: bufio.NewReader(inR), out: outW, log: &syncBuffer{}}
-	s.conn = newConn(inW, outR, limits, relay.NewEra(nil).Answer, slog.New(slog.NewTextHandler(s.log, nil)))
+	s := &server{t: t, in: bufio.NewReader(inR), stdin: inR, out: outW, log: &syncBuffer{}}
+	s.conn = newConn(inW, outR, limits, 0, relay.NewEra(nil).Answer, slog.New(slog.NewTextHandler(s.log, nil)))
 	t.Cleanup(func() {
 		_ = outW.Close()
 		_ = inR.Close()
@@ -251,6 +254,107 @@ func TestConnServerDoesNotRead(t *testing.T) {
 			t.Fatalf("the server read %s", got)
 		}
 	}
+}
+
+// calls starts n calls and returns where their errors arrive.
+func (s *server) calls(n int) <-chan error {
+	out := make(chan error, n)
+	for i := range int64(n) {
+		go func() {
+			_, err := s.conn.Call(context.Background(), request(i+1, nil))
+			out <- err
+		}()
+	}
+	return out
+}
+
+// TestConnServerStopsReading: a server that takes nothing for a long time ends the
+// connection. That ends every call: the one that is being written and those that
+// wait for their turn. The clock is a fake one.
+func TestConnServerStopsReading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newServer(t, jsonrpc.Limits{})
+		begin := time.Now()
+		out := s.calls(3)
+		for range cap(out) {
+			if err := <-out; !errors.Is(err, errEnded) {
+				t.Errorf("Call = %v", err)
+			}
+		}
+		<-s.conn.done
+		if took := time.Since(begin); took != defaultStall {
+			t.Errorf("the end took %s, want %s", took, defaultStall)
+		}
+		if !strings.Contains(s.log.String(), "takes no more messages") {
+			t.Errorf("log = %s", s.log)
+		}
+		if err := s.conn.Notify(context.Background(), &jsonrpc.Notification{Method: "x"}); err == nil {
+			t.Error("a notification after the end worked")
+		}
+	})
+}
+
+// TestConnServerIsSlow: a server that reads a large message in many small steps, and
+// one that is idle, are not broken.
+func TestConnServerIsSlow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newServer(t, jsonrpc.Limits{})
+		params := []byte(`["` + strings.Repeat("x", 10*writePart) + `"]`)
+		if err := s.conn.Notify(context.Background(), &jsonrpc.Notification{Method: "x", Params: params}); err != nil {
+			t.Fatal(err)
+		}
+		begin, got := time.Now(), 0
+		for b := make([]byte, writePart); got < len(params); {
+			time.Sleep(defaultStall - time.Second)
+			n, err := s.stdin.Read(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got += n
+		}
+		if time.Since(begin) < 5*defaultStall {
+			t.Error("that was not slow")
+		}
+		go func() { _, _ = io.Copy(io.Discard, s.in) }()
+		time.Sleep(10 * defaultStall)
+		select {
+		case <-s.conn.done:
+			t.Errorf("the connection ended: %s", s.log)
+		default:
+		}
+	})
+}
+
+// TestConnServerClosesInput: a server that closes only its input cannot be used any
+// more. It gets a moment to send what it still has.
+func TestConnServerClosesInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newServer(t, jsonrpc.Limits{})
+		one, two := s.call(context.Background(), request(1, nil)), s.call(context.Background(), request(2, nil))
+		_ = s.stdin.Close()
+		synctest.Wait()
+		select {
+		case <-s.conn.done:
+			t.Error("the connection ended before the gateway wrote anything")
+		default:
+		}
+		begin := time.Now()
+		_ = s.conn.Notify(context.Background(), &jsonrpc.Notification{Method: "x"}) // finds out
+		if _, err := s.conn.Call(context.Background(), request(3, nil)); !errors.Is(err, errEnded) {
+			t.Errorf("a call after that: %v", err)
+		}
+		s.write(answer("1"))
+		if got := <-one; got != answer("1") {
+			t.Errorf("got %s", got)
+		}
+		if got := <-two; got != "error: "+errEnded.Error() {
+			t.Errorf("got %s", got)
+		}
+		<-s.conn.done
+		if took := time.Since(begin); took != lastOutput {
+			t.Errorf("the end took %s, want %s", took, lastOutput)
+		}
+	})
 }
 
 func TestConnServerRequestsAndNotifications(t *testing.T) {
