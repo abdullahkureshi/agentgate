@@ -76,30 +76,23 @@ func isControl(r rune) bool {
 	return (r < 0x20 && !isASCIISpace(byte(r))) || (r >= 0x7F && r <= 0x9F && r != 0x85)
 }
 
-// removed reports whether r shows nothing and is dropped from a view. The
-// caller has collected the tag characters.
+// removed reports whether r shows nothing, or only changes the character before
+// it, and is dropped from a view: controls, format characters and the combining
+// marks that NFKC could not compose. The caller has collected the tag characters.
+// No rule has words in a script that needs its marks.
 func removed(r rune) bool {
 	switch {
 	case r < 0xAD:
 		return isControl(r)
-	case r == 0xAD:
+	case (r >= 0x3400 && r < 0xA000) || (r >= 0xAC00 && r < 0xD7A4): // Han and Hangul, for speed
+		return false
+	case unicode.In(r, unicode.Cf, unicode.Mn, unicode.Me):
 		return true
-	case r < 0x0300:
-		return false
-	case r <= 0x036F: // combining marks that NFKC could not compose
-		return true
-	case r < 0x061C:
-		return false
-	case r < 0x2000:
-		return r == 0x061C || r == 0x115F || r == 0x1160 || r == 0x17B4 || r == 0x17B5 || (r >= 0x180B && r <= 0x180F)
-	case r < 0x2070:
-		return (r >= 0x200B && r <= 0x200F) || (r >= 0x202A && r <= 0x202E) || r >= 0x2060
-	case r < 0x3164:
-		return false
-	default:
-		return r == 0x3164 || (r >= 0xFE00 && r <= 0xFE0F) || r == 0xFEFF || r == 0xFFA0 ||
-			(r >= 0xFFF9 && r <= 0xFFFB) || (r >= 0xE0000 && r <= 0xE0FFF)
 	}
+	// Letters and a symbol without a shape, and what Unicode reserves for
+	// invisible characters.
+	return r == 0x115F || r == 0x1160 || r == 0x2065 || r == 0x2800 || r == 0x3164 || r == 0xFFA0 ||
+		(r >= 0xFFF0 && r <= 0xFFF8) || (r >= 0xE0000 && r <= 0xE0FFF)
 }
 
 // trait says which steps leave a character alone.

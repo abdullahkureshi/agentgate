@@ -347,14 +347,14 @@ func (n *Normaliser) appendVisible(dst, b []byte) []byte {
 			continue
 		}
 		r, size := utf8.DecodeRune(b[i:])
-		if mayLookLatin(r) {
-			n.wide = true
-		} else if removed(r) {
+		if removed(r) {
 			dst = append(dst, b[kept:i]...)
 			kept = i + size
 			if letter, ok := tagLetter(r); ok {
 				n.tags = append(n.tags, letter)
 			}
+		} else if mayLookLatin(r) {
+			n.wide = true
 		}
 		i += size
 	}

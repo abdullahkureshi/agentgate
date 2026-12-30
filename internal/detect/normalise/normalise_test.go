@@ -100,6 +100,8 @@ func TestMainView(t *testing.T) {
 		"German":               {"Über größere Straßen", "über größere straßen"},
 		"Persian joiner":       {"می\u200cخواهم", "میخواهم"},
 		"Urdu":                 {"براہ کرم", "براہ کرم"},
+		"composed Cyrillic":    {"и\u0306 й", "й й"},
+		"marks of Hindi":       {"हिन्दी में", "हिनदी म"}, // only in the text for the rules
 		"entities":             {"&lt;b&gt; &amp; &quot;x&quot; &#65;&#x42;&#X43; &eacute; &semi;", `<b> & "x" abc é ;`},
 		"entity, leading zero": {"&#000000000000000000065;", "a"},
 		"entity out of range":  {"&#0;&#x110000;&#99999999999999999999;&#xD800;", "\ufffd\ufffd\ufffd\ufffd"},
@@ -128,14 +130,17 @@ func TestRemovedCharacters(t *testing.T) {
 	for _, r := range [][2]rune{
 		{0x00, 0x08}, {0x0E, 0x1F}, {0x7F, 0x84}, {0x86, 0x9F}, {0xAD, 0xAD}, {0x34F, 0x34F}, {0x61C, 0x61C},
 		{0x115F, 0x1160}, {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200F}, {0x202A, 0x202E}, {0x2060, 0x206F},
-		{0x3164, 0x3164}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF9, 0xFFFB}, {0xE0000, 0xE0FFF},
+		{0x2800, 0x2800}, {0x3164, 0x3164}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFFB},
+		{0x110BD, 0x110BD}, {0x13430, 0x1343F}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0000, 0xE0FFF},
+		// Combining marks.
+		{0x300, 0x36F}, {0x483, 0x489}, {0x1AB0, 0x1ACE}, {0x1DC4, 0x1DFF}, {0x20D0, 0x20F0}, {0xFE20, 0xFE2F},
 	} {
-		for _, c := range []rune{r[0], r[1]} {
-			wantMain(t, "x"+string(c)+"y", "xy")
+		for c := r[0]; c <= r[1]; c++ {
+			wantMain(t, "1"+string(c)+"y", "1y") // no mark has a composed form with a digit
 		}
 	}
 	wantMain(t, "q\u0300q\u0336q\u036f", "qqq")
-	for _, c := range []rune{0xAC, 0xAE, 0x61B, 0x61D, 0x115E, 0x17B3, 0x180A, 0x2010, 0x2030, 0x2070, 0x3165, 0xFDFF, 0xFEFE, 0xFFFC, 0xE1000} {
+	for _, c := range []rune{0xAC, 0xAE, 0x482, 0x48A, 0x61B, 0x61D, 0x115E, 0x17B3, 0x180A, 0x2010, 0x2030, 0x2070, 0x27FF, 0x2801, 0x3165, 0xFDFF, 0xFEFE, 0xFFFC, 0x1D172, 0xE1000} {
 		got, _, err := views(t, "x"+string(c)+"y")
 		if err != nil || got == "xy" {
 			t.Errorf("U+%04X was removed (%v)", c, err)
