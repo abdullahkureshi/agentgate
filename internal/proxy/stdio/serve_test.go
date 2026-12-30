@@ -4,6 +4,7 @@ package stdio
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ func toolCall(id int) string {
 type fakeLink struct {
 	call   func(context.Context, relay.Request) (*jsonrpc.Response, error) // nil: an empty result
 	notify func(context.Context) error
+	slots  int // 0: testSlots
 }
 
 func (l *fakeLink) Call(ctx context.Context, r relay.Request) (*jsonrpc.Response, error) {
@@ -63,8 +65,9 @@ func (allowAll) Handle(_ context.Context, cc *pipeline.CallContext) (pipeline.De
 }
 
 // audit counts events. When stuck is set, it closes reached and waits for stuck with
-// no regard to ctx.
+// no regard to ctx. slow is how long the event of a notification takes.
 type audit struct {
+	slow           time.Duration
 	mu             sync.Mutex
 	events         []string
 	reached, stuck chan struct{}
@@ -76,6 +79,9 @@ func (a *audit) Record(_ context.Context, cc *pipeline.CallContext, out pipeline
 	if a.stuck != nil && cc.Method == "tools/call" {
 		close(a.reached)
 		<-a.stuck
+	}
+	if strings.HasPrefix(cc.Method, "notifications/") {
+		time.Sleep(a.slow)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -124,13 +130,13 @@ func serve(t *testing.T, l *fakeLink, change func(*gateway, *ServeOptions)) *gat
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := relay.New(relay.Options{Pipeline: p, Server: server, Timeout: hour, MaxCalls: testSlots, Logger: log})
+	r, err := relay.New(relay.Options{Pipeline: p, Server: server, Timeout: hour, MaxCalls: cmp.Or(l.slots, testSlots), Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
 	o := ServeOptions{
 		In: inR, Out: outW, Session: r.Session(relay.NewConnectionID()), Ended: g.ended, Logger: log,
-		Limits: jsonrpc.Limits{MaxMessageBytes: 500}, times: serveTimes{drain: hour, finish: hour, write: hour},
+		Limits: jsonrpc.Limits{MaxMessageBytes: 500}, times: serveTimes{brake: hour, drain: hour, finish: hour, write: hour},
 	}
 	if change != nil {
 		change(g, &o)
@@ -329,7 +335,13 @@ func TestServeStuckNotification(t *testing.T) {
 // wait, more of them than the gateway keeps. The client closes its input, and Serve
 // ends within its own times. The clock is a fake one.
 func TestServeEndDuringNotification(t *testing.T) {
-	for _, waiting := range []int{0, 1, 4, clientAhead, 10 * clientAhead} {
+	for waiting, want := range map[int]time.Duration{
+		0:                defaultServeTimes.drain,
+		1:                defaultServeTimes.drain,
+		clientAhead - 1:  defaultServeTimes.drain,
+		clientAhead:      defaultServeTimes.brake + defaultServeTimes.drain, // it has just stopped reading
+		10 * clientAhead: defaultServeTimes.drain,                           // the brake is over
+	} {
 		t.Run(fmt.Sprint(waiting), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				g := serve(t, &fakeLink{notify: func(ctx context.Context) error {
@@ -344,13 +356,210 @@ func TestServeEndDuringNotification(t *testing.T) {
 				begin := time.Now()
 				_ = g.in.Close()
 				g.wantEnd(nil)
-				if took := time.Since(begin); took != defaultServeTimes.drain {
-					t.Errorf("the end took %s, want %s", took, defaultServeTimes.drain)
+				if took := time.Since(begin); took != want {
+					t.Errorf("the end took %s, want %s", took, want)
 				}
 				if n := g.audit.count("notifications/initialized gateway.cancelled"); n != 1 {
 					t.Errorf("%d notifications have an event, want the one that ran", n)
 				}
+				// The others have a line in the log each.
+				if n := strings.Count(g.log.String(), "refused a message of the client"); n != waiting {
+					t.Errorf("%d dropped notifications are in the log, want %d", n, waiting)
+				}
 			})
+		})
+	}
+}
+
+// TestServeBurst: many messages at once, faster than the notifications between them
+// get through. The server is healthy and the client reads, so every request has one
+// answer, every cancellation works, and nothing is refused. The clock is a fake one.
+func TestServeBurst(t *testing.T) {
+	for _, calls := range []int{100, 300, 1000} {
+		for name, perAnswer := range map[string]time.Duration{"fast client": 0, "slow client": 3 * time.Millisecond} {
+			t.Run(fmt.Sprint(calls, " ", name), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					// Every fifth call ends only when it is cancelled.
+					g := serve(t, &fakeLink{slots: calls, call: func(ctx context.Context, r relay.Request) (*jsonrpc.Response, error) {
+						if strings.Contains(string(r.Message.Params), `"hang"`) {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
+						return &jsonrpc.Response{ID: r.Message.ID, Result: []byte(`{"content":[]}`)}, nil
+					}}, func(g *gateway, o *ServeOptions) {
+						g.audit.slow = 2 * time.Millisecond
+						o.times.brake = defaultServeTimes.brake
+					})
+					g.open()
+					var burst []string
+					for id := 1; id <= calls; id++ {
+						if id%5 != 0 {
+							burst = append(burst, toolCall(id))
+						} else {
+							burst = append(burst, strings.Replace(toolCall(id), "echo", "hang", 1), fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":%d}}`, id), initialized)
+						}
+					}
+					go func() { _, _ = io.WriteString(g.in, strings.Join(burst, "\n")+"\n") }()
+
+					var mu sync.Mutex
+					answers := map[string]int{}
+					go func() {
+						for {
+							s, err := g.lines.ReadString('\n')
+							if err != nil {
+								return
+							}
+							mu.Lock()
+							answers[s]++
+							mu.Unlock()
+							time.Sleep(perAnswer)
+						}
+					}()
+					time.Sleep(time.Minute)
+					synctest.Wait()
+
+					mu.Lock()
+					defer mu.Unlock()
+					for id := 1; id <= calls; id++ {
+						want := 1
+						if id%5 == 0 {
+							want = 0
+						}
+						if n := answers[fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"content":[]}}`+"\n", id)]; n != want {
+							t.Errorf("call %d has %d results, want %d", id, n, want)
+						}
+					}
+					if want := calls - calls/5; len(answers) != want {
+						t.Errorf("%d different messages, want %d", len(answers), want)
+					}
+					for event, want := range map[string]int{
+						"notifications/cancelled ":     calls / 5,
+						"notifications/initialized ":   calls/5 + 1,
+						"tools/call gateway.cancelled": calls / 5,
+						"tools/call ":                  calls - calls/5,
+					} {
+						if n := g.audit.count(event); n != want {
+							t.Errorf("%d events %q, want %d", n, event, want)
+						}
+					}
+					if strings.Contains(g.log.String(), "refused") {
+						t.Error("a message was refused")
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestServeRefusalsArrive: the server is stuck and the client reads slowly. The
+// refusals of all requests that the gateway cannot keep still arrive.
+func TestServeRefusalsArrive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := serve(t, &fakeLink{notify: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}, func(_ *gateway, o *ServeOptions) { o.times.brake = defaultServeTimes.brake })
+		g.open()
+		const calls = 10 * clientAhead
+		go func() {
+			for id := range calls {
+				_, _ = io.WriteString(g.in, toolCall(id+1)+"\n")
+			}
+		}()
+		for id := clientAhead + 1; id <= calls; id++ {
+			time.Sleep(time.Millisecond)
+			g.want(fmt.Sprintf(`"id":%d,"error":`, id), "gateway.too_many_calls")
+		}
+	})
+}
+
+// TestServeNobodyReads: the server takes a notification no more and the client reads
+// no refusals. The end of the server or a signal still ends Serve in a fixed time.
+func TestServeNobodyReads(t *testing.T) {
+	for name, tt := range map[string]struct {
+		end  func(*gateway)
+		want error
+	}{
+		"server ended": {func(g *gateway) { close(g.ended) }, ErrServerEnded},
+		"told to stop": {func(g *gateway) { g.stop() }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := serve(t, &fakeLink{notify: func(ctx context.Context) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}}, func(_ *gateway, o *ServeOptions) { o.times = defaultServeTimes })
+				g.open()
+				go func() {
+					for id := range 10 * clientAhead {
+						_, _ = io.WriteString(g.in, toolCall(id+1)+"\n")
+					}
+				}()
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				begin := time.Now()
+				tt.end(g)
+				g.wantEnd(tt.want)
+				if took, most := time.Since(begin), defaultServeTimes.drain+defaultServeTimes.write; took > most {
+					t.Errorf("the end took %s, want at most %s", took, most)
+				}
+				_ = g.in.Close()
+			})
+		})
+	}
+}
+
+// TestServeDuplicateID: a second request with the ID of one that waits or runs gets
+// an answer with a null ID, whether there is room for it or not. The first one has
+// the only answer with that ID.
+func TestServeDuplicateID(t *testing.T) {
+	for name, more := range map[string]int{"room": 0, "no room": clientAhead - 1} {
+		t.Run(name, func(t *testing.T) {
+			release, started, answer := make(chan struct{}), make(chan struct{}, 1), make(chan struct{})
+			g := serve(t, &fakeLink{
+				notify: func(context.Context) error {
+					<-release
+					return nil
+				},
+				call: func(_ context.Context, r relay.Request) (*jsonrpc.Response, error) {
+					started <- struct{}{}
+					<-answer
+					return &jsonrpc.Response{ID: r.Message.ID, Result: []byte(`{"content":[]}`)}, nil
+				},
+			}, func(_ *gateway, o *ServeOptions) { o.times.brake = 0 })
+			const invalid = `{"jsonrpc":"2.0","id":1}` // no request, but its answer names the ID too
+			g.write(initialize)
+			g.want(`"id":0,"result":`)
+			g.write(toolCall(1)) // runs
+			receive(t, "call", started)
+			g.write(initialized, toolCall(2)) // waits
+			for range more {
+				g.write(`{"jsonrpc":"2.0","id":9,"result":{}}`)
+			}
+			g.write(toolCall(1), toolCall(2), invalid, strings.Replace(invalid, "1}", "2}", 1))
+			if more == 0 {
+				close(release) // they are answered in their turn
+			}
+			for range 4 {
+				g.want(`"id":null,"error":{"code":-32600`)
+			}
+			if more != 0 {
+				close(release)
+			}
+			receive(t, "second call", started)
+			close(answer)
+			first, second := g.read(), g.read()
+			if strings.Contains(first, `"id":2`) {
+				first, second = second, first
+			}
+			if !strings.Contains(first, `"id":1,"result":`) || !strings.Contains(second, `"id":2,"result":`) {
+				t.Errorf("answers = %s, %s", first, second)
+			}
+			g.write(toolCall(1)) // free again
+			g.want(`"id":1,"result":`)
+			if n := g.audit.count("tools/call "); n != 3 {
+				t.Errorf("%d calls ran, want 3", n)
+			}
 		})
 	}
 }
@@ -368,7 +577,7 @@ func TestServeAhead(t *testing.T) {
 			called <- struct{}{}
 			return &jsonrpc.Response{ID: r.Message.ID, Result: []byte(`{"content":[]}`)}, nil
 		},
-	}, nil)
+	}, func(_ *gateway, o *ServeOptions) { o.times.brake = 0 })
 	g.open()
 	g.write(toolCall(1))
 	for range clientAhead - 1 {

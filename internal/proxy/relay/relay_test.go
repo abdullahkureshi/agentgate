@@ -373,15 +373,21 @@ func TestRefuse(t *testing.T) {
 	b.exchange(initialize)
 	running := b.start(legacyTool("1"))
 	receive(t, "call", started)
-	refuse := func(raw string) string { return text(t, b.session.Refuse(parse(t, raw))) }
+	refuse := func(raw string) string { return text(t, b.session.Refuse(parse(t, raw), WhyNoRoom)) }
 	contains(t, refuse(legacyTool("2")), `"id":2,"error":{"code":-31001`, `"rule":"gateway.too_many_calls"`)
-	contains(t, refuse(legacyTool("1")), `"id":null,"error":{"code":-32600`) // or it would answer the first one
+	if !b.session.Running(jsonrpc.IntID(1)) || b.session.Running(jsonrpc.IntID(2)) {
+		t.Error("Running does not name the one call that runs")
+	}
+	contains(t, text(t, b.session.RefuseDuplicate(parse(t, legacyTool("1")).(*jsonrpc.Request))), `"id":null,"error":{"code":-32600`)
 	for _, raw := range []string{initialized, cancelOf("1"), `{"jsonrpc":"2.0","id":1,"result":{}}`} {
 		if got := refuse(raw); got != "" {
 			t.Errorf("answer to %s: %s", raw, got)
 		}
 	}
-	contains(t, b.log.String(), "too many messages are waiting")
+	contains(t, b.log.String(), WhyNoRoom, "duplicate request ID")
+	if n := strings.Count(b.log.String(), "cancellation=true"); n != 1 {
+		t.Errorf("%d lost cancellations in the log, want 1", n)
+	}
 	if len(b.audit.all()) != 1 || b.link.count("tools/call") != 1 {
 		t.Errorf("audit = %q", b.audit.all())
 	}

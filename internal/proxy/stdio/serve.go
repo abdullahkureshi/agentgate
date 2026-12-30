@@ -41,15 +41,16 @@ type ServeOptions struct {
 	times serveTimes // zero: defaultServeTimes
 }
 
-// serveTimes says how long the end of Serve may take.
+// serveTimes says how long Serve may wait.
 type serveTimes struct {
+	brake  time.Duration // for one notification, before messages behind it are refused
 	drain  time.Duration // for running calls, before they are cancelled
 	finish time.Duration // for cancelled calls, to write their audit events
 	write  time.Duration // for the client to take the last answers
 }
 
 // finish is longer than the 2 s that the pipeline gives an audit event.
-var defaultServeTimes = serveTimes{drain: 100 * time.Millisecond, finish: 2500 * time.Millisecond, write: time.Second}
+var defaultServeTimes = serveTimes{brake: time.Second, drain: 100 * time.Millisecond, finish: 2500 * time.Millisecond, write: time.Second}
 
 // client is the connection to the client while Serve runs.
 type client struct {
@@ -63,7 +64,7 @@ type client struct {
 
 	// Used only by receive and what it calls.
 	in     <-chan received // nil after the end of the input
-	ahead  []received      // read, but not handled yet
+	ahead  []waiting       // read, but not handled yet
 	closed time.Time       // when the end of the input was read
 }
 
@@ -112,6 +113,11 @@ func Serve(ctx context.Context, o ServeOptions) error {
 		cause = context.Cause(open)
 	}
 	c.log.Info("the connection ends", "reason", reason(cause), "running_calls", c.running.Load(), "dropped_messages", len(c.ahead))
+	for _, w := range c.ahead {
+		if w.msg != nil {
+			c.o.Session.Refuse(w.msg, relay.WhyEnd) // only for the log
+		}
+	}
 	c.finish(ctx, cancel)
 	if errors.Is(cause, ErrServerEnded) {
 		return ErrServerEnded
@@ -135,6 +141,13 @@ type received struct {
 	line    []byte
 	tooLong bool
 	err     error
+}
+
+// waiting is a message of the client before its turn, or the answer to a line that is
+// refused.
+type waiting struct {
+	msg     jsonrpc.Message
+	refusal *jsonrpc.Response
 }
 
 // read returns the lines of the client. It stops after an error, or when open ends.
@@ -167,45 +180,60 @@ func (c *client) receive(open, calls context.Context) {
 	for open.Err() == nil {
 		switch {
 		case len(c.ahead) > 0:
-			r := c.ahead[0]
+			w := c.ahead[0]
 			c.ahead = slices.Delete(c.ahead, 0, 1)
-			c.message(open, calls, r, stop)
+			c.message(open, calls, w, stop)
 		case c.in == nil:
 			return
 		default:
 			select {
 			case r := <-c.in:
-				c.take(r, stop)
+				c.take(open, r, stop)
 			case <-open.Done():
 			}
 		}
 	}
 }
 
-// take keeps a line for message. When there is no room, it refuses the line. It
-// never waits, so that the end of the input is always noticed.
-func (c *client) take(r received, stop func()) {
-	switch {
-	case r.err != nil: // text without a line feed is no message
+// take keeps the message in a line until its turn. When there is no room, it refuses
+// the message, and waits only for the client to take the refusal.
+func (c *client) take(open context.Context, r received, stop func()) {
+	if r.err != nil { // text without a line feed is no message
 		if !errors.Is(r.err, io.EOF) {
 			c.log.Warn("cannot read from the client", "error", r.err)
 		}
 		c.in, c.closed = nil, time.Now()
 		time.AfterFunc(c.o.times.drain, stop)
+		return
+	}
+	var w waiting
+	w.msg, w.refusal = c.parse(r)
+	// The first request with an ID gets the only answer with it.
+	if req, ok := w.msg.(*jsonrpc.Request); ok && c.inUse(req.ID) {
+		w = waiting{refusal: c.o.Session.RefuseDuplicate(req)}
+	} else if w.refusal != nil && c.inUse(w.refusal.ID) {
+		w.refusal.ID = jsonrpc.NullID()
+	}
+	switch {
+	case w.msg == nil && w.refusal == nil: // a blank line
 	case len(c.ahead) < clientAhead:
-		c.ahead = append(c.ahead, r)
+		c.ahead = append(c.ahead, w)
 	default:
-		m, refusal := c.parse(r)
-		if m != nil {
-			refusal = c.o.Session.Refuse(m)
+		if w.msg != nil {
+			w.refusal = c.o.Session.Refuse(w.msg, relay.WhyNoRoom)
 		}
-		if refusal == nil {
-			return
-		}
-		if b, err := line(refusal); err != nil || !offer(c.w.queue, b) {
-			c.log.Warn("a refusal was dropped, because the client does not read")
+		if w.refusal != nil {
+			c.send(open, w.refusal)
 		}
 	}
+}
+
+// inUse reports whether a request with this ID runs or waits.
+func (c *client) inUse(id jsonrpc.ID) bool {
+	return c.o.Session.Running(id) || slices.ContainsFunc(c.ahead, func(w waiting) bool {
+		req, ok := w.msg.(*jsonrpc.Request)
+		return ok && req.ID.Key() == id.Key()
+	})
 }
 
 // parse returns the message in a line, or the refusal, or neither for a blank line.
@@ -232,13 +260,16 @@ func (c *client) parse(r received) (jsonrpc.Message, *jsonrpc.Response) {
 	return nil, refusal
 }
 
-// message handles one line. It waits only for the client to take a refusal, and
-// for a notification to reach the server. During the second wait it reads on.
-func (c *client) message(open, calls context.Context, r received, stop func()) {
-	m, refusal := c.parse(r)
+// message handles one message. It waits only for the client to take a refusal, and for
+// a notification to reach the server. During the second wait it reads on, so that the
+// end of the input is noticed. When there is no more room, it stops reading for a
+// moment: a healthy server takes the notification by then, and nothing has to be
+// refused.
+func (c *client) message(open, calls context.Context, w waiting, stop func()) {
+	refusal := w.refusal
 	var call *relay.Call
-	if m != nil {
-		call, refusal = c.o.Session.Begin(m, c.o.Credentials, c.progress)
+	if w.msg != nil {
+		call, refusal = c.o.Session.Begin(w.msg, c.o.Credentials, c.progress)
 	}
 	if refusal != nil {
 		c.send(open, refusal)
@@ -250,14 +281,25 @@ func (c *client) message(open, calls context.Context, r received, stop func()) {
 	if !call.Inline() {
 		return
 	}
+	var brake <-chan time.Time // set when there is no more room
+	refuse := false
 	for {
+		in := c.in
+		if len(c.ahead) >= clientAhead && !refuse {
+			in = nil
+			if brake == nil {
+				brake = time.After(c.o.times.brake)
+			}
+		}
 		select {
 		case <-done:
 			return
 		case <-open.Done(): // finish waits for it
 			return
-		case r := <-c.in:
-			c.take(r, stop)
+		case <-brake:
+			refuse = true
+		case r := <-in:
+			c.take(open, r, stop)
 		}
 	}
 }

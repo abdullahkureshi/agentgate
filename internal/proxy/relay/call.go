@@ -156,7 +156,15 @@ func (c *Call) refuse(e *jsonrpc.Error) *jsonrpc.Response {
 	return &jsonrpc.Response{ID: c.id, Error: e}
 }
 
-// logRefusal logs why a message was refused. why has fixed text.
+// refuseDuplicate answers a request whose ID is in use. The ID in the answer is null,
+// or the client would take it for the answer to the first request.
+func (c *Call) refuseDuplicate() *jsonrpc.Response {
+	c.logRefusal(jsonrpc.CodeInvalidRequest, "duplicate request ID")
+	return &jsonrpc.Response{ID: jsonrpc.NullID(), Error: proxy.DuplicateID()}
+}
+
+// logRefusal logs why a message was refused. why has fixed text. A lost cancellation
+// is marked, because the request that it names goes on.
 func (c *Call) logRefusal(code int, why string) {
-	c.session.relay.opts.Logger.Info("refused a message of the client", "trace_id", c.traceID, "notification", c.Inline(), "code", code, "reason", why)
+	c.session.relay.opts.Logger.Info("refused a message of the client", "trace_id", c.traceID, "notification", c.Inline(), "cancellation", c.method == mcp.NotificationCancelled, "code", code, "reason", why)
 }

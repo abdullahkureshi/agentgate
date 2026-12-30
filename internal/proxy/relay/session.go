@@ -115,8 +115,7 @@ func (s *Session) Begin(m jsonrpc.Message, creds pipeline.Credentials, progress 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running[c.id.Key()] != nil {
-		c.logRefusal(jsonrpc.CodeInvalidRequest, "duplicate request ID")
-		return nil, &jsonrpc.Response{ID: jsonrpc.NullID(), Error: proxy.DuplicateID()}
+		return nil, c.refuseDuplicate()
 	}
 	select {
 	case r.slots <- struct{}{}:
@@ -132,26 +131,44 @@ func (s *Session) Begin(m jsonrpc.Message, creds pipeline.Credentials, progress 
 	return c, nil
 }
 
-// Refuse takes a message in place of Begin when the transport has no room to keep it
-// until its turn. A request gets the answer for "no free slot"; everything else is
+// Reasons for Refuse.
+const (
+	WhyNoRoom = "too many messages are waiting"
+	WhyEnd    = "the connection ends"
+)
+
+// Refuse takes a message in place of Begin when the transport cannot keep it until
+// its turn. A request gets the answer for "no free slot"; everything else is
 // dropped, and the result is nil. Like the refusals of Begin, this is in the log and
-// not in the audit trail.
-func (s *Session) Refuse(m jsonrpc.Message) *jsonrpc.Response {
+// not in the audit trail. The caller has checked with Running that the ID is free.
+func (s *Session) Refuse(m jsonrpc.Message, why string) *jsonrpc.Response {
 	c := &Call{session: s, traceID: randomID()}
-	req, isRequest := m.(*jsonrpc.Request)
-	if isRequest {
-		c.id = req.ID
+	switch m := m.(type) {
+	case *jsonrpc.Request:
+		c.id, c.method = m.ID, m.Method
+	case *jsonrpc.Notification:
+		c.method = m.Method
 	}
-	c.logRefusal(proxy.CodeBlocked, "too many messages are waiting")
-	if !isRequest {
+	c.logRefusal(proxy.CodeBlocked, why)
+	if c.id.IsAbsent() {
 		return nil
 	}
+	return &jsonrpc.Response{ID: c.id, Error: proxy.Busy(c.traceID)}
+}
+
+// RefuseDuplicate takes a request in place of Begin when the transport still keeps
+// another one with the same ID. The answer is the one that Begin gives while the
+// first request runs.
+func (s *Session) RefuseDuplicate(m *jsonrpc.Request) *jsonrpc.Response {
+	return (&Call{session: s, id: m.ID, traceID: randomID()}).refuseDuplicate()
+}
+
+// Running reports whether a request with this ID runs. An answer to anything else
+// must not have the ID until then.
+func (s *Session) Running(id jsonrpc.ID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.running[c.id.Key()] != nil {
-		return &jsonrpc.Response{ID: jsonrpc.NullID(), Error: proxy.DuplicateID()}
-	}
-	return &jsonrpc.Response{ID: c.id, Error: proxy.Busy(c.traceID)}
+	return s.running[id.Key()] != nil
 }
 
 // snapshot returns the connection as it is now, without the MCP server. The caller
