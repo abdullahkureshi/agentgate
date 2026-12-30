@@ -16,6 +16,9 @@
 // detect.too_large and detect.unprocessable. These are decisions and not errors,
 // so fail-open never covers them.
 //
+// All scans of one call share one time limit, and only some scans run at once. A call
+// that runs out of time is denied with detect.timeout, for the same reason.
+//
 // docs/detection.md describes what is found, what is not, and known false
 // positives.
 package detect

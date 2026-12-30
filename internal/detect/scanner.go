@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/abdullahkureshi/agentgate/internal/config"
 	"github.com/abdullahkureshi/agentgate/internal/detect/normalise"
@@ -29,15 +30,17 @@ const (
 
 // Rule IDs of calls that are denied because they cannot be checked or masked.
 const (
+	ruleTimeout       = "detect.timeout"
 	ruleTooLarge      = "detect.too_large"
 	ruleUnprocessable = "detect.unprocessable"
 	ruleProtected     = "detect.protected_member"
 )
 
 const (
-	detectorName = "signature"
-	labelPrefix  = "prompt_injection."
-	riskLabel    = "injection_score"
+	argumentScanner = "detect.arguments"
+	detectorName    = "signature"
+	labelPrefix     = "prompt_injection."
+	riskLabel       = "injection_score"
 )
 
 var errTooLarge = errors.New("detect: limit exceeded")
@@ -66,6 +69,9 @@ func newScanners(load func() (*signature.Pack, error), cfg config.InjectionDetec
 	if !ok {
 		return nil, errors.New("detectors.injection.action must be allow, redact or deny")
 	}
+	if t := cfg.Timeout(); t < config.MinInjectionTimeout || t > config.MaxInjectionTimeout {
+		return nil, fmt.Errorf("detectors.injection.timeout_ms must be from %d to %d", config.MinInjectionTimeout.Milliseconds(), config.MaxInjectionTimeout.Milliseconds())
+	}
 	pack, err := load()
 	if err != nil {
 		return nil, fmt.Errorf("prompt injection rules: %w", err)
@@ -78,12 +84,15 @@ func newScanners(load func() (*signature.Pack, error), cfg config.InjectionDetec
 		threshold: int(math.Ceil(cfg.Threshold*100 - 1e-6)),
 		maxBytes:  maxPayloadBytes,
 		strings:   maxStrings,
+		timeout:   cfg.Timeout(),
+		gate:      newGate(parallelScans()),
 	}
 	e.pool.New = func() any { return &scan{engine: e, matcher: pack.NewScanner()} }
 	logger.Info("prompt injection detection is on", "pack", pack.Name(), "pack_version", pack.Version(),
-		"threshold", cfg.Threshold, "action", string(cfg.Action))
+		"threshold", cfg.Threshold, "action", string(cfg.Action),
+		"timeout", cfg.Timeout().String(), "parallel_scans", cap(e.gate.all))
 	return []pipeline.Interceptor{
-		&scanner{engine: e, name: "detect.arguments", stage: pipeline.StageScanArguments},
+		&scanner{engine: e, name: argumentScanner, stage: pipeline.StageScanArguments},
 		&scanner{engine: e, name: "detect.result", stage: pipeline.StageScanResult},
 	}, nil
 }
@@ -95,6 +104,8 @@ type engine struct {
 	threshold int // hundredths
 	maxBytes  int // maxPayloadBytes and maxStrings outside tests
 	strings   int
+	timeout   time.Duration // for all scans of one call, with the time they wait
+	gate      gate
 	pool      sync.Pool // of *scan
 }
 
@@ -156,13 +167,46 @@ func decoder[T any](decode func([]byte) (T, error)) func([]byte) error {
 }
 
 // Handle implements pipeline.Interceptor. It returns an error only when ctx is
-// over.
+// over. A scan that takes too long is a deny and no error, so fail-open does not
+// cover it: whoever writes the payload could cause it.
 func (s *scanner) Handle(ctx context.Context, cc *pipeline.CallContext) (pipeline.Decision, error) {
 	payload, sub := []byte(cc.Payload()), s.subject(cc.Method)
 	if len(payload) == 0 && !sub.result { // tools/list without params
 		cc.AddRisk(riskLabel, 0)
 		return pipeline.Allow(), nil
 	}
+	limited, cancel := context.WithTimeout(ctx, s.engine.timeout-s.used(cc))
+	defer cancel()
+	leave, err := s.engine.gate.enter(limited, len(payload))
+	if err == nil {
+		defer leave() // also after a panic, which the pipeline catches
+		var d pipeline.Decision
+		if d, err = s.check(limited, cc, payload, sub); err == nil {
+			return d, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return pipeline.Decision{}, ctx.Err()
+	}
+	return pipeline.Deny(ruleTimeout, sub.text+" could not be scanned in time"), nil
+}
+
+// used returns how long the scan of the arguments of this call took, with the time
+// it waited. The scan of the result gets what is left.
+func (s *scanner) used(cc *pipeline.CallContext) time.Duration {
+	var d time.Duration
+	if s.stage == pipeline.StageScanResult {
+		for _, t := range cc.Timings {
+			if t.Stage == pipeline.StageScanArguments && t.Name == argumentScanner {
+				d += t.Duration
+			}
+		}
+	}
+	return d
+}
+
+// check scans the payload. It returns an error only when ctx is over.
+func (s *scanner) check(ctx context.Context, cc *pipeline.CallContext, payload []byte, sub subject) (pipeline.Decision, error) {
 	run := s.engine.get()
 	err := run.payload(ctx, payload, sub)
 	cc.AddRisk(riskLabel, float64(run.score)/100)

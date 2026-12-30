@@ -131,7 +131,7 @@ func TestLoadDefaults(t *testing.T) {
 		{"pii enabled", cfg.Detectors.PII.Enabled, false},
 		{"pii required", cfg.Detectors.PII.Required, true},
 		{"pii entities", strings.Join(cfg.Detectors.PII.Entities, ","), "EMAIL,IBAN,PHONE"},
-		{"injection", cfg.Detectors.Injection, InjectionDetector{Enabled: true, Required: true, Threshold: 0.8, Action: ActionDeny}},
+		{"injection", cfg.Detectors.Injection, InjectionDetector{Enabled: true, Required: true, Threshold: 0.8, Action: ActionDeny, TimeoutMS: 2000}},
 		{"ml enabled", cfg.Detectors.ML.Enabled, false},
 		{"ml required", cfg.Detectors.ML.Required, true},
 		{"ml timeout", cfg.Detectors.ML.Timeout(), DefaultMLTimeout},
@@ -163,7 +163,7 @@ policy:
 detectors:
   secrets: { enabled: false, action: deny }
   pii: { enabled: true, required: false, entities: [EMAIL] }
-  injection: { threshold: 0 }
+  injection: { threshold: 0, timeout_ms: 100 }
   ml: { enabled: true, required: true, timeout_ms: 100 }
 limits:
   per_agent:
@@ -188,7 +188,7 @@ audit: { sinks: [otlp, stdout], log_payloads: false }
 	if cfg.Detectors.PII.Required || strings.Join(cfg.Detectors.PII.Entities, ",") != "EMAIL" || cfg.Detectors.PII.Action != ActionRedact {
 		t.Errorf("pii = %+v", cfg.Detectors.PII)
 	}
-	if cfg.Detectors.Injection.Threshold != 0 || cfg.Detectors.ML.TimeoutMS != 100 || !cfg.Detectors.ML.Required {
+	if cfg.Detectors.Injection.Threshold != 0 || cfg.Detectors.Injection.Timeout() != 100*time.Millisecond || cfg.Detectors.ML.TimeoutMS != 100 || !cfg.Detectors.ML.Required {
 		t.Errorf("injection, ml = %+v %+v", cfg.Detectors.Injection, cfg.Detectors.ML)
 	}
 	if cfg.Limits.PerAgent["claude-code"].CallsPerMinute != 10 || cfg.Limits.PerTool["github/push_files"].DailyBudgetEUR != 0.5 {
@@ -232,6 +232,8 @@ func TestLoadInvalid(t *testing.T) {
 		{"action not allowed", minimal + "detectors: { secrets: { action: block } }\n", []string{`detectors.secrets.action: must be one of "allow", "redact", "deny"`}},
 		{"pii entity lowercase", minimal + "detectors: { pii: { entities: [email] } }\n", []string{"detectors.pii.entities[0]: must match the pattern"}},
 		{"pii entity duplicate", minimal + "detectors: { pii: { entities: [EMAIL, EMAIL] } }\n", []string{"detectors.pii.entities: items 0 and 1 are the same"}},
+		{"injection timeout too short", minimal + "detectors: { injection: { timeout_ms: 99 } }\n", []string{"detectors.injection.timeout_ms: must be at least 100"}},
+		{"injection timeout too long", minimal + "detectors: { injection: { timeout_ms: 10001 } }\n", []string{"detectors.injection.timeout_ms: must be at most 10000"}},
 		{"ml timeout zero", minimal + "detectors: { ml: { timeout_ms: 0 } }\n", []string{"detectors.ml.timeout_ms: must be at least 1"}},
 		{"policy without bundle", minimal + "policy: { reload_seconds: 30 }\n", []string{`policy: missing required field "bundle"`}},
 		{"policy query", minimal + "policy: { bundle: b, query: 'x; y' }\n", []string{"policy.query: must match the pattern"}},
@@ -562,6 +564,7 @@ func TestValidateSemanticsDirect(t *testing.T) {
 	cfg.Mode = "audit"
 	cfg.Upstreams = []Upstream{{Name: "a", Transport: "grpc"}}
 	cfg.Detectors.Injection.Threshold = 1.5
+	cfg.Detectors.Injection.TimeoutMS = 0
 	cfg.Detectors.PII.Action = "block"
 	cfg.Approvals = &Approvals{Channel: "slack", TimeoutSeconds: 10, OnTimeout: "allow"}
 	cfg.RequestTimeoutSeconds = 60
@@ -573,6 +576,7 @@ func TestValidateSemanticsDirect(t *testing.T) {
 		`mode: must be "enforce" or "shadow"`,
 		`upstreams[0].transport: must be "http" or "stdio"`,
 		"detectors.injection.threshold: must be from 0 to 1",
+		"detectors.injection.timeout_ms: must be from 100 to 10000",
 		`detectors.pii.action: must be "allow", "redact" or "deny"`,
 		`approvals.on_timeout: must be "deny"`,
 	} {

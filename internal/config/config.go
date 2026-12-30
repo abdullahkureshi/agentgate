@@ -51,6 +51,9 @@ const (
 	DefaultPolicyReload         = 30 * time.Second
 	DefaultPolicyQuery          = "data.agentgate.tools.decision"
 	DefaultInjectionThreshold   = 0.8
+	DefaultInjectionTimeout     = 2 * time.Second
+	MinInjectionTimeout         = 100 * time.Millisecond
+	MaxInjectionTimeout         = 10 * time.Second
 	DefaultMLTimeout            = 40 * time.Millisecond
 	DefaultApprovalTimeout      = 300 * time.Second
 	DefaultOnTimeout            = "deny"
@@ -174,6 +177,14 @@ type InjectionDetector struct {
 	// Threshold is the score from 0 to 1 at which Action applies.
 	Threshold float64 `json:"threshold"`
 	Action    Action  `json:"action"`
+	// TimeoutMS is the limit for all scans of one call together. A call that needs
+	// longer is denied.
+	TimeoutMS int `json:"timeout_ms"`
+}
+
+// Timeout returns TimeoutMS as a duration.
+func (i InjectionDetector) Timeout() time.Duration {
+	return time.Duration(i.TimeoutMS) * time.Millisecond
 }
 
 // MLDetector configures the optional ML classifier sidecar (FR-12).
@@ -271,7 +282,7 @@ func defaults() Config {
 		Detectors: Detectors{
 			Secrets:   SecretsDetector{Enabled: true, Required: true, Action: ActionRedact},
 			PII:       PIIDetector{Enabled: false, Required: true, Action: ActionRedact},
-			Injection: InjectionDetector{Enabled: true, Required: true, Threshold: DefaultInjectionThreshold, Action: ActionDeny},
+			Injection: InjectionDetector{Enabled: true, Required: true, Threshold: DefaultInjectionThreshold, Action: ActionDeny, TimeoutMS: int(DefaultInjectionTimeout / time.Millisecond)},
 			ML:        MLDetector{Enabled: false, Required: true, TimeoutMS: int(DefaultMLTimeout / time.Millisecond)},
 		},
 		Limits: Limits{

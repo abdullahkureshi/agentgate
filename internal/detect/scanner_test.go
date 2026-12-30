@@ -32,7 +32,7 @@ func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
 func TestNewScanners(t *testing.T) {
 	var log bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&log, nil))
-	on := config.InjectionDetector{Enabled: true, Threshold: 0.8, Action: config.ActionDeny}
+	on := config.InjectionDetector{Enabled: true, Threshold: 0.8, Action: config.ActionDeny, TimeoutMS: 2000}
 
 	out, err := NewScanners(on, logger)
 	if err != nil || len(out) != 2 {
@@ -42,7 +42,7 @@ func TestNewScanners(t *testing.T) {
 		out[1].Name() != "detect.result" || out[1].Stage() != pipeline.StageScanResult {
 		t.Errorf("scanners = %s, %s", out[0].Name(), out[1].Name())
 	}
-	if s := log.String(); !strings.Contains(s, "level=INFO") || !strings.Contains(s, "pack_version=1.") {
+	if s := log.String(); !strings.Contains(s, "level=INFO") || !strings.Contains(s, "pack_version=1.") || !strings.Contains(s, "timeout=2s") {
 		t.Errorf("log = %s", s)
 	}
 
@@ -64,6 +64,8 @@ func TestNewScanners(t *testing.T) {
 		"negative threshold": {signature.Embedded, func(c *config.InjectionDetector) { c.Threshold = -0.1 }},
 		"threshold over 1":   {signature.Embedded, func(c *config.InjectionDetector) { c.Threshold = 1.1 }},
 		"threshold NaN":      {signature.Embedded, func(c *config.InjectionDetector) { c.Threshold = math.NaN() }},
+		"no timeout":         {signature.Embedded, func(c *config.InjectionDetector) { c.TimeoutMS = 0 }},
+		"long timeout":       {signature.Embedded, func(c *config.InjectionDetector) { c.TimeoutMS = 10_001 }},
 	} {
 		c := on
 		tt.edit(&c)
@@ -502,7 +504,7 @@ func TestMaskedStillFound(t *testing.T) {
 			"    scopes: [result]\n    anchors:\n      - [redacted, secret]\n    pattern: 'redacted|secret'\n    positive:\n      - secret\n    negative:\n      - x\n")},
 	}
 	out, err := newScanners(func() (*signature.Pack, error) { return signature.Load(pack) },
-		config.InjectionDetector{Enabled: true, Threshold: 0.8, Action: "redact"}, slog.New(slog.DiscardHandler))
+		config.InjectionDetector{Enabled: true, Threshold: 0.8, Action: "redact", TimeoutMS: 10_000}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +531,7 @@ func TestPanicDropsTheScan(t *testing.T) {
 				t.Error("no panic")
 			}
 		}()
-		_, _ = s.Handle(panicContext{t.Context()}, cc)
+		_, _ = s.check(panicContext{t.Context()}, cc, cc.Result, resultSubject())
 	}()
 	if d, err := s.Handle(t.Context(), cc); err != nil || d.Verdict != pipeline.VerdictAllow || made != 2 {
 		t.Errorf("%v %v, %d scans", d, err, made)
@@ -672,12 +674,12 @@ func (c *endingContext) Err() error {
 
 // TestCancelledDuringScan: a scan that was cut short is never a decision.
 func TestCancelledDuringScan(t *testing.T) {
-	s := scanners(t, "redact", 0.8)[1] // also reads the masked payload
+	s := scanners(t, "redact", 0.8)[1].(*scanner) // also reads the masked payload
 	lines := strings.Repeat(`{"text":`+quote("\x1b[1m"+prose)+"}\n", 40)
 	cc := &pipeline.CallContext{Method: mcp.MethodToolsCall, Direction: pipeline.DirectionResponse,
 		Result: json.RawMessage(textResult(strings.Repeat(prose, 150), b64(attack), attack, lines, `x\n`+attack, strings.Repeat(page, 30)))}
 	looks := &endingContext{t.Context(), math.MaxInt}
-	if _, err := s.Handle(looks, cc); err != nil {
+	if _, err := s.check(looks, cc, cc.Result, resultSubject()); err != nil {
 		t.Fatal(err)
 	}
 	total := math.MaxInt - looks.left
@@ -685,7 +687,7 @@ func TestCancelledDuringScan(t *testing.T) {
 		t.Fatalf("%d looks at the context", total)
 	}
 	for i := 0; i < total; i += 1 + total/60 { // the time grows with the square of the looks
-		if d, err := s.Handle(&endingContext{t.Context(), i}, cc); !errors.Is(err, context.DeadlineExceeded) || d.Verdict != pipeline.VerdictUnspecified {
+		if d, err := s.check(&endingContext{t.Context(), i}, cc, cc.Result, resultSubject()); !errors.Is(err, context.DeadlineExceeded) || d.Verdict != pipeline.VerdictUnspecified {
 			t.Errorf("over after %d looks: %v %v", i, d, err)
 		}
 	}
