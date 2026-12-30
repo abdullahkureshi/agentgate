@@ -3,6 +3,7 @@
 package stdio
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -44,14 +45,75 @@ func TestStderrMasksSecrets(t *testing.T) {
 	if strings.Count(out, masked) != 4 || !strings.Contains(out, "c short") {
 		t.Errorf("log =\n%s", out)
 	}
-	// A secret on the edge of what is read. Masking makes the text before it
-	// short, so its start would be logged.
-	for cut := 1; cut < len(fakeSecret); cut++ {
+}
+
+// TestStderrCutSecret: the end of what is read is anywhere in a long secret. Masking
+// makes the text before it short, so that the end is within the part that is logged.
+func TestStderrCutSecret(t *testing.T) {
+	var secret string
+	for i := range 10 { // no part of it is the start of it
+		secret += fmt.Sprint(i, fakeSecret)
+	}
+	for cut := range len(secret) + 1 { // so many bytes of the last secret are read
 		n := stderrLine - cut
-		text := strings.Repeat(fakeSecret, n/len(fakeSecret))
-		text = strings.Repeat("-", n-len(text)) + text + fakeSecret + "\n"
-		if out := stderrOf(t, time.Now, secrets, text); strings.Contains(out, "AKIA") {
-			t.Fatalf("part of a secret is in the log: %s", out)
+		text := strings.Repeat(secret, n/len(secret))
+		text = strings.Repeat("-", n-len(text)) + text + secret + " and more\n"
+		out := stderrOf(t, time.Now, []string{secret}, text)
+		if strings.Contains(out, "AKIA") {
+			_, part, _ := strings.Cut(out, "AKIA")
+			t.Fatalf("cut %d: %d bytes of the secret are in the log", cut, 4+len(strings.TrimRight(part, "\n\"")))
+		}
+		want := n / len(secret)
+		if cut > 0 {
+			want++
+		}
+		if got := strings.Count(out, masked); got != want {
+			t.Fatalf("cut %d: %d secrets are masked, want %d", cut, got, want)
+		}
+	}
+}
+
+// TestStderrUnfinishedSecret: the server ends in the middle of a line.
+func TestStderrUnfinishedSecret(t *testing.T) {
+	for n := 1; n <= len(fakeSecret); n++ {
+		if out := stderrOf(t, time.Now, []string{fakeSecret}, "key="+fakeSecret[:n]); !strings.Contains(out, "key="+masked+"\"") && !strings.Contains(out, `"key=`+masked+`"`) {
+			t.Errorf("%d bytes: %s", n, out)
+		}
+	}
+	// Only the end of the text can be half a secret.
+	if out := stderrOf(t, time.Now, []string{fakeSecret}, "AKIA x\nAKIA y"); !strings.Contains(out, "AKIA x") || !strings.Contains(out, "AKIA y") {
+		t.Errorf("log = %s", out)
+	}
+}
+
+// TestStderrSecretInParts: a pipe gives the text in any parts, also in the middle of
+// a secret.
+func TestStderrSecretInParts(t *testing.T) {
+	text := strings.Repeat("-", 700) + fakeSecret + strings.Repeat("-", 50) + "\nb " + fakeSecret + "\n"
+	for cut := range len(text) {
+		var out strings.Builder
+		r := io.MultiReader(strings.NewReader(text[:cut]), strings.NewReader(text[cut:]))
+		newStderrLog(slog.New(slog.NewTextHandler(&out, nil)), []string{fakeSecret}, time.Now).copy(r)
+		if s := out.String(); strings.Contains(s, "AKIA") || strings.Contains(s, "PLE00") || strings.Count(s, masked) != 2 {
+			t.Fatalf("cut %d: %s", cut, s)
+		}
+	}
+}
+
+// TestStderrOverlappingSecrets: no part of any of them is left.
+func TestStderrOverlappingSecrets(t *testing.T) {
+	secrets := []string{"alpha-beta", "beta-gamma", "beta-gamma-delta"}
+	for text, want := range map[string]string{
+		"x alpha-beta-gamma y":                           "x " + masked + " y",
+		"x alpha-beta-gamma-delta y":                     "x " + masked + " y",
+		"alpha-betabeta-gamma":                           masked + masked,
+		"alpha-bet":                                      masked, // unfinished
+		"x beta-gamma-del":                               "x " + masked,
+		"x beta-gamma-del\n":                             "x " + masked + "-del",
+		strings.Repeat("alpha-beta ", 3) + "beta-gamm\n": strings.Repeat(masked+" ", 3) + "beta-gamm",
+	} {
+		if out := stderrOf(t, time.Now, secrets, text); !strings.Contains(out, `text="`+want+`"`) && !strings.Contains(out, "text="+want+"\n") {
+			t.Errorf("%q: %s", text, out)
 		}
 	}
 }

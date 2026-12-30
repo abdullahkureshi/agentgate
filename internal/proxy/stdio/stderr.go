@@ -24,8 +24,7 @@ const (
 // not trusted: it can hold secrets, terminal codes and copies of log lines.
 type stderrLog struct {
 	log     *slog.Logger
-	mask    *strings.Replacer
-	longest int // bytes of the longest secret
+	secrets []string // the longest first
 	now     func() time.Time
 
 	tokens  float64
@@ -43,15 +42,10 @@ func newStderrLog(log *slog.Logger, secrets []string, now func() time.Time) *std
 			}
 		}
 	}
-	slices.SortFunc(parts, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-	s := &stderrLog{log: log, now: now, tokens: stderrBurst, last: now()}
-	var pairs []string
-	for _, p := range slices.Compact(parts) {
-		pairs = append(pairs, p, masked)
-		s.longest = max(s.longest, len(p))
-	}
-	s.mask = strings.NewReplacer(pairs...)
-	return s
+	slices.SortFunc(parts, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b))
+	})
+	return &stderrLog{log: log, now: now, secrets: slices.Compact(parts), tokens: stderrBurst, last: now()}
 }
 
 // copy reads until the end of r. It must go on whatever happens, or the server
@@ -61,7 +55,7 @@ func (s *stderrLog) copy(r io.Reader) {
 	for {
 		b, cut, err := lines.next()
 		if len(b) > 0 {
-			s.line(b, cut)
+			s.line(b, cut || err != nil)
 		}
 		if err != nil {
 			break
@@ -72,6 +66,7 @@ func (s *stderrLog) copy(r io.Reader) {
 	}
 }
 
+// line logs one line. cut says that the server's line goes on after b, or would have.
 func (s *stderrLog) line(b []byte, cut bool) {
 	now := s.now()
 	s.tokens = min(s.tokens+now.Sub(s.last).Seconds()*stderrPerSecond, stderrBurst)
@@ -85,11 +80,39 @@ func (s *stderrLog) line(b []byte, cut bool) {
 		s.log.Warn("dropped lines that the MCP server wrote to stderr", "lines", s.dropped)
 		s.dropped = 0
 	}
-	if cut && s.longest > 0 {
-		// The end can be the first part of a secret.
-		b = b[:max(0, len(b)-s.longest+1)]
+	s.log.Info("mcp server stderr", "text", printable(s.mask(string(b), cut), stderrLogged))
+}
+
+// mask replaces every byte that belongs to a secret, also where secrets overlap. When
+// the text was cut, the first part of a secret at its end is one too.
+func (s *stderrLog) mask(text string, cut bool) string {
+	var b strings.Builder
+	end := 0 // of the secrets that were found so far
+	for i := range len(text) {
+		if n := s.secretAt(text[i:], cut); n > 0 {
+			if i >= end {
+				b.WriteString(masked)
+			}
+			end = max(end, i+n)
+		}
+		if i >= end {
+			b.WriteByte(text[i])
+		}
 	}
-	s.log.Info("mcp server stderr", "text", printable(s.mask.Replace(string(b)), stderrLogged))
+	return b.String()
+}
+
+// secretAt returns how many bytes of the longest secret text begins with, or 0.
+func (s *stderrLog) secretAt(text string, cut bool) int {
+	for _, secret := range s.secrets {
+		switch {
+		case strings.HasPrefix(text, secret):
+			return len(secret)
+		case cut && strings.HasPrefix(secret, text):
+			return len(text)
+		}
+	}
+	return 0
 }
 
 // printable writes every byte outside printable ASCII as an escape and cuts the
