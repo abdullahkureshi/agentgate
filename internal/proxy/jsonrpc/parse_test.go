@@ -914,3 +914,19 @@ func TestIDFromToken(t *testing.T) {
 		}
 	}
 }
+
+// TestRejectSize: a transport that stops reading gives the answer of Parse.
+func TestRejectSize(t *testing.T) {
+	_, err := Parse([]byte("{         }"), Limits{MaxMessageBytes: 10})
+	var rej *Rejection
+	if !errors.As(err, &rej) {
+		t.Fatalf("Parse = %v", err)
+	}
+	want, err := Encode(rej.Response())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Encode(RejectSize(10)); err != nil || string(got) != string(want) {
+		t.Errorf("RejectSize = %s, %v, want %s", got, err, want)
+	}
+}

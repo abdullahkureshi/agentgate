@@ -177,3 +177,9 @@ func errMethod(limit int) *Error {
 func RejectBatch() *Response {
 	return &Response{ID: NullID(), Error: invalidReq(msgBatchRejected)}
 }
+
+// RejectSize returns the response for a message of which the transport read only
+// the start, because it is longer than limit: the same as from Parse.
+func RejectSize(limit int) *Response {
+	return &Response{ID: NullID(), Error: errSize(limit)}
+}
