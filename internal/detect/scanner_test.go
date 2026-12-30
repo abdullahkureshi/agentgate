@@ -658,3 +658,14 @@ func TestAppendUnquoted(t *testing.T) {
 		}
 	}
 }
+
+// TestThresholdInHundredths: 0.55*100 is a little more than 55 in floating point,
+// and a score of 0.55 still has to reach a threshold of 0.55.
+func TestThresholdInHundredths(t *testing.T) {
+	for want := range 101 {
+		s := scanners(t, "deny", float64(want)/100)[0].(*scanner)
+		if s.engine.threshold != want {
+			t.Errorf("threshold %v is %d hundredths", float64(want)/100, s.engine.threshold)
+		}
+	}
+}

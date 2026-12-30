@@ -104,6 +104,7 @@ func TestMainView(t *testing.T) {
 		"entity, leading zero": {"&#000000000000000000065;", "a"},
 		"entity out of range":  {"&#0;&#x110000;&#99999999999999999999;&#xD800;", "\ufffd\ufffd\ufffd\ufffd"},
 		"entity, Windows-1252": {"&#x93;a&#148;", `"a"`},
+		"first of these":       {"&#x80;&#x9F;", "\u20ac\u00ff"},
 		"entities that stay":   {"&nothing; &amp &#; &#x; &#65 &notit; & &;", "&nothing; &amp &#; &#x; &#65 &notit; & &;"},
 		"percent":              {"red%20shoes%26a+b", "red shoes&a+b"},
 		"percent UTF-8":        {"%C3%BC", "ü"},
@@ -405,5 +406,17 @@ func TestReuse(t *testing.T) {
 	n.Reset(context.Background())
 	if v, ok, err := n.Next(); ok || err != nil {
 		t.Errorf("view of the last call: %q, %v", v.Text, err)
+	}
+}
+
+// TestShareOfControls: decoded data is text with up to 5 % control characters.
+// Short lines in anything else are dropped.
+func TestShareOfControls(t *testing.T) {
+	lines := strings.Repeat("ab cd\n", 10) // 60 characters
+	for controls, want := range map[int]int{3: 1, 4: 0} {
+		_, hidden, err := views(t, std(lines+strings.Repeat("\x01", controls)))
+		if err != nil || len(hidden) != want {
+			t.Errorf("%d of %d characters: %q %v, want %d texts", controls, 60+controls, hidden, err, want)
+		}
 	}
 }

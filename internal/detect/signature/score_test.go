@@ -210,3 +210,23 @@ func TestManyQuotedMatches(t *testing.T) {
 		}
 	}
 }
+
+// TestScoreBorders: a rule with 0.60 gets a bonus and one with 0.59 does not. A
+// rule with 0.40 gives one and one with 0.39 does not.
+func TestScoreBorders(t *testing.T) {
+	for _, tt := range []struct {
+		first, second string
+		want          int
+	}{{"0.60", "0.40", 70}, {"0.59", "0.40", 59}, {"0.60", "0.39", 60}} {
+		p, err := Load(packFS("pack.yaml", testHeader,
+			"a.yaml", testRule("0.65", tt.first),
+			"b.yaml", testRule("inj-test-001", "inj-test-002", "secrecy", "hidden_text", "0.65", tt.second,
+				"[[alpha], [beta, gamma]]", "[[omega]]", "alpha<w>(?:beta|gamma)", "omega")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := top(scan(t, p, "alpha beta, omega", Result)); got != tt.want {
+			t.Errorf("%s beside %s: score %d, want %d", tt.first, tt.second, got, tt.want)
+		}
+	}
+}
