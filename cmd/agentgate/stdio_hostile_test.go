@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -125,6 +127,68 @@ func TestStdioEndsWhileServerDoesNotRead(t *testing.T) {
 	// Notifications can overtake the call, so some of them reach the pipe.
 	if events := c.events(); !slices.Contains(events, "tools/call deny gateway.cancelled echo") {
 		t.Errorf("the call has no event: %q", events)
+	}
+}
+
+// TestStdioBurst: a client sends many calls at once with notifications between them.
+// The MCP server is healthy, so every call has exactly one answer, every notification
+// has its event, and nothing is refused because messages wait for a notification.
+func TestStdioBurst(t *testing.T) {
+	for _, calls := range []int{100, 300, 1000} {
+		for name, perAnswer := range map[string]time.Duration{"fast client": 0, "slow client": time.Millisecond} {
+			t.Run(fmt.Sprint(calls, " ", name), func(t *testing.T) {
+				c := startClient(t, stdioSetup{era: "legacy", unread: true})
+				out := bufio.NewReader(c.out)
+				read := func() string {
+					line, err := out.ReadString('\n')
+					if err != nil {
+						t.Fatal(err)
+					}
+					return line
+				}
+				limit := time.AfterFunc(stdioLimit, func() { _ = c.cmd.Process.Kill() }) // ends a read that waits
+				defer limit.Stop()
+				c.write(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`)
+				read()
+				lines := []string{`{"jsonrpc":"2.0","method":"notifications/initialized"}`}
+				for id := 1; id <= calls; id++ {
+					lines = append(lines, stdioCall(id, "echo", "{}", ""))
+					if id%5 == 0 {
+						lines = append(lines, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"unknown"}}`)
+					}
+				}
+				go func() { _, _ = io.WriteString(c.in, strings.Join(lines, "\n")+"\n") }()
+
+				answers := map[int]int{}
+				for range calls {
+					var m struct{ ID int }
+					if line := read(); json.Unmarshal([]byte(line), &m) != nil || m.ID < 1 || m.ID > calls {
+						t.Fatalf("not an answer to a call: %s", line)
+					}
+					if answers[m.ID]++; answers[m.ID] > 1 {
+						t.Errorf("call %d has a second answer", m.ID)
+					}
+					time.Sleep(perAnswer)
+				}
+				// The last notification comes after the last call.
+				c.write(stdioCall(calls+1, "echo", "{}", ""))
+				read()
+				_ = c.in.Close()
+				c.waitExit(0)
+				n := 0
+				for _, e := range c.events() {
+					if e == "notifications/cancelled allow" {
+						n++
+					}
+				}
+				if n != calls/5 {
+					t.Errorf("%d cancellations have an event, want %d", n, calls/5)
+				}
+				if n := strings.Count(c.log.String(), "too many messages are waiting"); n != 0 {
+					t.Errorf("%d messages were refused because of a notification", n)
+				}
+			})
+		}
 	}
 }
 
