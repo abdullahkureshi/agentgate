@@ -300,6 +300,30 @@ func TestTimeoutAndShutdown(t *testing.T) {
 	}
 }
 
+// TestInitializeEnded: MCP forbids to cancel initialize, so the server is not told.
+// The client can try again.
+func TestInitializeEnded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := true
+	b := newBench(t, func(ctx context.Context, r Request) (*jsonrpc.Response, error) {
+		if first {
+			first = false
+			cancel()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return dualServer(ctx, r)
+	}, nil)
+	c := b.begin(initialize)
+	contains(t, text(t, c.Run(ctx)), `"id":0,"error":{"code":-31001`, "gateway.cancelled")
+	c.End()
+	if len(b.link.cancelled) != 0 {
+		t.Errorf("the server got %q", b.link.cancelled)
+	}
+	contains(t, b.exchange(initialize), `"id":0,"result":`)
+}
+
 func TestUpstreamErrors(t *testing.T) {
 	var answer func() (*jsonrpc.Response, error)
 	b := newBench(t, func(ctx context.Context, r Request) (*jsonrpc.Response, error) {
