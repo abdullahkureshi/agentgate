@@ -386,3 +386,37 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Reason:** with one code for both, one full disk or crash would make every later check of that file exit 2, and nobody would notice real tampering in it. The distinction gives an attacker nothing: a line that is cut inside a chain leaves a gap and is `BROKEN`, and whoever can cut the last event of a chain can also remove it completely, which an unkeyed chain does not show at all.
 - **Consequence:** the content of an incomplete line is never trusted, and events at the end of that chain can be missing. [audit.md](audit.md#incomplete-lines) says what to check.
 - **Alternatives:** exit 0 with a warning (easy to miss in a script); exit 2 for both (see above).
+
+## 2026-12-30 | T-05 | The stdio gateway: details beyond ADR-006
+
+[ADR-006](adr/ADR-006-stdio-gateway-process.md) has the large decisions: one process per connection and server, no restart, a refusal to start with settings that do not work yet.
+
+- **Decision:** on shutdown the running calls end first and write their events; then the MCP server is stopped, then the audit recorder is closed.
+- **Decision:** values in `upstreams[].env` are only references to environment variables, also when they are not secret, and `agentgate stdio` reads only those of the server it runs.
+- **Decision:** the agent key comes from `AGENTGATE_KEY` or from a file, never from an option. A value that starts with `${` is refused with a message of its own, because Claude Code passes on a reference that it cannot replace.
+- **Decision:** on Unix, `agentgate stdio` refuses a `gateway.yaml` that everyone can write to, because it names a program to run. Write access of the group is accepted, because it is the default on many systems.
+- **Decision:** text on the standard error of the MCP server is logged as a field, at most 1 KiB per line and 50 lines per second after a burst of 200, with everything outside printable ASCII escaped. Values from `env` and the agent key are masked when they have 8 or more bytes; encoded forms are not found.
+- **Decision:** a cancellation that names a running modern request counts as modern, although the connection has no era yet. Otherwise a client could not cancel its first request while the gateway waits for the probe.
+- **Decision:** a server that knows both eras and accepted an `initialize` gets answers to its requests, although its answer to a probe said modern.
+- **Decision:** a call whose own time is shorter than the 10 seconds for the probe ends with `gateway.cancelled` and not with `upstream.era_unknown`. The client can fall back to `initialize` in both cases.
+- **Reason:** each one is the choice that reveals or trusts less, as long as clients and servers that follow MCP still work.
+- **Alternatives:** inline values in `env` (secrets would end up in the file); passing the whole environment to the server (gives it the agent key and every other secret); passing standard error on unchanged (it can hold secrets and copies of log lines).
+
+## 2026-12-30 | T-05 | Common words in results are not foreign members
+
+- **Decision:** a `complete` result may have the members `description`, `status`, `statusMessage`, `createdAt`, `lastUpdatedAt`, `ttl` and `pollInterval`. An `input_required` result still must not. This changes "A result has one meaning" above. `toolResult`, the form of MCP 2024-10-07, is refused everywhere.
+- **Reason:** servers add such members to their own results, and no client reads them as content without one of the members that stay refused. Some clients still read `toolResult`, and no scanner would see it.
+- **Alternatives:** keep the full list (refuses working servers).
+
+## 2026-12-30 | T-05 | Tests on Windows in CI, without the race detector
+
+- **Decision:** a job on `windows-latest` runs `go vet` and `go test`. The race detector runs only on Linux.
+- **Reason:** job objects, pipes and paths behave differently on Windows. The race detector needs a C compiler that matches Go, and the version on the runner image changes without notice.
+- **Not covered:** macOS. Its process code is compiled and linted, but no job runs it.
+- **Alternatives:** race tests on both systems (another tool to pin); a macOS job (can be added when somebody reports a problem).
+
+## 2026-12-30 | T-05 | Follow-ups that moved
+
+- **T-06:** the circuit breaker, read deadlines for HTTP, and `/readyz`, which must not depend on `Ready` of the audit log alone. stdio has no listener and serves one client per process.
+- **T-12:** limits per process start at zero in every stdio session.
+- **T-14:** what Cursor and VS Code send first.
