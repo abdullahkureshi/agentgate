@@ -43,6 +43,7 @@ const (
 	longLine      = "long-line"      // result of 20 MiB
 	garbage       = "garbage"        // endless text on stdout after tools/call
 	grandchild    = "grandchild"     // starts a process that keeps stdout open
+	detached      = "detached"       // the same, in a session of its own (Unix)
 	ignoreEOF     = "ignore-eof"     // goes on after the end of stdin and SIGTERM
 	orphan        = "orphan"         // the grandchild itself
 )
@@ -92,16 +93,22 @@ func main() {
 		}
 		_, err = fmt.Fprintln(conn, name)
 		check(err)
-		defer func() { _ = conn.Close() }()
+		go func() { // the test has ended, however that happened
+			_, _ = conn.Read(make([]byte, 1))
+			os.Exit(9)
+		}()
 	}
 	if s.modes[orphan] {
 		select {}
 	}
-	if s.modes[grandchild] {
+	if s.modes[grandchild] || s.modes[detached] {
 		self, err := os.Executable()
 		check(err)
 		c := exec.Command(self, "--mode", orphan, "--alive", *alive)
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		if s.modes[detached] {
+			detach(c)
+		}
 		check(c.Start())
 	}
 	var err error

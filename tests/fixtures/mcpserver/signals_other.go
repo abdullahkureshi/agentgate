@@ -4,4 +4,8 @@
 
 package main
 
+import "os/exec"
+
 func ignoreSignals() {}
+
+func detach(*exec.Cmd) {}

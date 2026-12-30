@@ -196,12 +196,20 @@ func (c *conn) read(r io.Reader) {
 			break
 		}
 	}
+	c.end()
+}
+
+// end fails the calls that wait and closes done.
+func (c *conn) end() {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return
+	}
 	c.ended = true
 	for _, w := range c.waiting {
 		c.finish(w, reply{err: errEnded})
 	}
-	c.mu.Unlock()
 	close(c.done)
 }
 
