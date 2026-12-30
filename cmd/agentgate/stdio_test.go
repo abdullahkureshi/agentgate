@@ -52,9 +52,10 @@ type stdioClient struct {
 	log    *lockedBuffer
 	alive  *fixtures.Alive
 	key    string
-	audit  string // directory
-	work   string // directory of the MCP server
-	record string // file with what the MCP server has read
+	audit  string        // directory
+	work   string        // directory of the MCP server
+	record string        // file with what the MCP server has read
+	logEnd chan struct{} // closed when log is complete; nil when nobody reads it
 }
 
 type lockedBuffer struct {
@@ -134,7 +135,9 @@ audit: { sinks: [file], file: { dir: '%s' } }
 		t.Fatal(err)
 	}
 	_, _ = outW.Close(), errW.Close()
-	logEnded := make(chan struct{})
+	if !s.unreadLog {
+		c.logEnd = make(chan struct{})
+	}
 	t.Cleanup(func() {
 		_ = c.cmd.Process.Kill()
 		_ = c.cmd.Wait()
@@ -144,7 +147,7 @@ audit: { sinks: [file], file: { dir: '%s' } }
 		if s.unreadLog {
 			_ = errR.Close()
 		} else {
-			<-logEnded
+			<-c.logEnd
 		}
 		if t.Failed() {
 			t.Logf("log of the gateway:\n%s", c.log)
@@ -169,7 +172,7 @@ audit: { sinks: [file], file: { dir: '%s' } }
 	}
 	if !s.unreadLog {
 		go func() {
-			defer close(logEnded)
+			defer close(c.logEnd)
 			_, _ = io.Copy(c.log, errR)
 			_ = errR.Close()
 		}()
@@ -228,11 +231,15 @@ func (c *stdioClient) open(version string) {
 	c.write(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 }
 
+// waitExit waits for the end of the gateway and for its complete log.
 func (c *stdioClient) waitExit(code int) {
 	c.t.Helper()
 	done := make(chan struct{})
 	go func() {
 		_ = c.cmd.Wait()
+		if c.logEnd != nil {
+			<-c.logEnd
+		}
 		close(done)
 	}()
 	select {
