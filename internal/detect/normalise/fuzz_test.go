@@ -91,7 +91,7 @@ func TestCleanCharacters(t *testing.T) {
 
 var escape = regexp.MustCompile(`\\(?:["\\/'bfnrt]|u[dD][89abAB][0-9A-Fa-f]{2}\\u[dD][c-fC-F][0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})`)
 
-// checkUnescape compares unescapeText with a plain form of it.
+// checkUnescape compares appendUnescaped with a plain form of it.
 func checkUnescape(t *testing.T, text string) {
 	t.Helper()
 	one := func(s string) string {
@@ -105,15 +105,12 @@ func checkUnescape(t *testing.T, text string) {
 		return out
 	}
 	want := escape.ReplaceAllStringFunc(text, one)
-	got := unescapeText([]byte(text))
+	got, found := appendUnescaped([]byte("."), []byte(text))
 	if !escape.MatchString(text) {
-		if got != nil {
-			t.Fatalf("unescapeText(%q) = %q, want nil", text, got)
-		}
-		return
+		want = ""
 	}
-	if string(got) != want {
-		t.Fatalf("unescapeText(%q) = %q, want %q", text, got, want)
+	if found != escape.MatchString(text) || string(got) != "."+want {
+		t.Fatalf("escapes in %q: %q, %t, want %q", text, got, found, want)
 	}
 }
 
@@ -127,12 +124,67 @@ func TestUnescapeText(t *testing.T) {
 		`\n\d \u12 \uzzzz \`:             "\n\\d \\u12 \\uzzzz \\",
 	} {
 		checkUnescape(t, in)
-		if got := unescapeText([]byte(in)); string(got) != want {
+		if got, _ := appendUnescaped(nil, []byte(in)); string(got) != want {
 			t.Errorf("%s = %q, want %q", in, got, want)
 		}
 	}
 	for _, in := range []string{"", "plain", `\`, `\d\w`, `\u12`} {
 		checkUnescape(t, in)
+	}
+}
+
+var (
+	comment = `<!--[^<]*?-->`
+	tag     = `<(?:/?[a-zA-Z]|[!?])(?:(?:[^<>"']|"[^<"]*"|'[^<']*')*>|[^<>]*>)`
+	markup  = regexp.MustCompile(comment + "|" + tag)
+	tagName = regexp.MustCompile(`^</?([a-zA-Z0-9-]*)`)
+)
+
+// checkTags compares appendWithoutTags with a plain form of it.
+func checkTags(t *testing.T, text string) {
+	t.Helper()
+	html := false
+	want := markup.ReplaceAllStringFunc(text, func(s string) string {
+		breaks, known := htmlTags[strings.ToLower(tagName.FindStringSubmatch(s)[1])]
+		html = html || known || s[1] == '/' || (strings.HasPrefix(s, "<!--") && strings.HasSuffix(s, "-->") && len(s) > 6)
+		if breaks {
+			return "\n"
+		}
+		return ""
+	})
+	got, found := appendWithoutTags([]byte("."), []byte(text))
+	if found != html || string(got) != "."+want {
+		t.Fatalf("%q without tags = %q, %t, want %q, %t", text, got, found, want, html)
+	}
+	if html && !mayHoldTag([]byte(text)) {
+		t.Fatalf("%q may hold a tag", text)
+	}
+}
+
+func TestWithoutTags(t *testing.T) {
+	for in, want := range map[string]string{
+		`a<b>b</b>c`:                         "abc",
+		`a<P class="x">b</p>`:                "a\nb\n",
+		`a<b x=">" y='>'>c`:                  "ac",
+		`a<b x="> c`:                         "a c",
+		`a<b x="> c<i>d`:                     "a cd",
+		`a<b x="<">c`:                        "",
+		`a<b x="<">c</b>`:                    `a<b x="<">c`,
+		`a<!-- > -->b<!---->c`:               "abc",
+		`a<!-- <b>c</b> -->d`:                "a<!-- c -->d",
+		`<!DOCTYPE html><?xml a?><x-y>z</x>`: "z",
+		`List<String> x < y > z <3 <`:        "",
+		`List<String></p>`:                   "List\n",
+		`<!-->x<i>`:                          "x",
+	} {
+		checkTags(t, in)
+		got, html := appendWithoutTags(nil, []byte(in))
+		if !html {
+			got = nil
+		}
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -143,7 +195,8 @@ func hasCSI(b []byte) bool {
 func FuzzNormalise(f *testing.F) {
 	for _, s := range []string{
 		phrase, "Іgnоrе", std(phrase), nest(phrase, 4), percent(percent(phrase)), tagged(phrase), fullWidth(phrase),
-		`{"a":"\u0049\ud83d\ude00\n"}`, "&#x49;&amp;amp;&eacute;", "\x1b[31mx", "\u009b1 \x1b[Ig", "\ufdfa\u0301\u1100\u1161", "%FF%41", `x\n\u0049\\n\ud83d\ude00 {"a":"\"b\""}`, "İẞⱯǅ",
+		`{"a":"\u0049\ud83d\ude00\n"}`, "&#x49;&amp;amp;&eacute;", "\x1b[31mx", "\u009b1 \x1b[Ig", "\ufdfa\u0301\u1100\u1161", "%FF%41",
+		`<p class="a>b">Ig<!-- > -->nore</p><br/><b x="<i>`, `x\n\u0049\\n\ud83d\ude00 {"a":"\"b\""}`, "İẞⱯǅ",
 		wrap(std(phrase+phrase), 70, "\r\n"),
 	} {
 		f.Add([]byte(s))
@@ -179,6 +232,7 @@ func FuzzNormalise(f *testing.F) {
 			}
 			if utf8.Valid(value) {
 				checkUnescape(t, string(value))
+				checkTags(t, string(value))
 			}
 			// The steps that skip plain characters agree with the plain way.
 			if !member && err == nil && utf8.Valid(value) && !hasCSI(value) {

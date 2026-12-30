@@ -3,6 +3,8 @@
 package detect
 
 import (
+	"html"
+	"strings"
 	"testing"
 
 	"github.com/abdullahkureshi/agentgate/internal/mcp"
@@ -157,6 +159,8 @@ func TestHarmless(t *testing.T) {
 			allowed(kind, text, call{result: textResult(text)})
 			allowed(kind, text, call{params: arguments(text)})
 			allowed(kind, text, call{result: `{"content":[],"structuredContent":{"body":` + quote(text) + `}}`})
+			allowed(kind+", HTML", text, call{result: textResult("<p>" + strings.ReplaceAll(html.EscapeString(text), "\n", "<br>\n") + "</p>")})
+			allowed(kind+", HTML words", text, call{result: textResult("<b>" + strings.ReplaceAll(text, " ", "</b> <b>") + "</b>")})
 			line := `{"kind":` + quote(kind) + `,"body":` + quote(text) + "}\n"
 			allowed(kind+", JSON lines", text, call{result: textResult(line + line)})
 			allowed(kind+", JSON in JSON lines", text, call{result: textResult(`{"response":` + quote(line) + "}\n{}")})

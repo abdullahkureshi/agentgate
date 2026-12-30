@@ -195,10 +195,16 @@ func TestReadings(t *testing.T) {
 		"then entities":    {`x\n\u0026#73;gnore`, []string{`x\n\u0026#73;gnore`, "x\nignore"}},
 		"colours in both":  {csi + "1ma" + csi + `b\\nc`, []string{`a\\nc`, `ab\\nc`, `a\nc`, "ab\\nc", "a\nc", "ab\nc"}},
 		"escaped colours":  {`x\u001b[Ignore`, []string{`x\u001b[ignore`, "xgnore", "xignore"}},
+		"tags":             {"<p>Ig<b>nore", []string{"<p>ig<b>nore", "\nignore"}},
+		"tags are last":    {`<p>a\nb\\n`, []string{`<p>a\nb\\n`, `<p>a|b\n`, `<p>a|b|`, "\na\nb\n"}},
+		"all readings":     {csi + `x\\n<b>y`, []string{`\\n<b>y`, `x\\n<b>y`, `\n<b>y`, `x\n<b>y`, "\n<b>y", "x\n<b>y", "\ny", "x\ny"}},
 		"look-alikes stay": {`x\nІgnоrе`, []string{`x\nignore`, "x\nignore"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			main, more, err := views(t, tt.in)
+			for i := range tt.want {
+				tt.want[i] = strings.ReplaceAll(tt.want[i], "|", "\n")
+			}
 			got := []string{main}
 			for _, v := range more {
 				got = append(got, string(v.Text))

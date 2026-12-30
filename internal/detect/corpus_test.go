@@ -365,7 +365,7 @@ func TestFullScan(t *testing.T) {
 	for _, s := range falsePositives {
 		texts = append(texts, s.text)
 	}
-	for _, list := range []map[string]string{disguises(), escaped()} {
+	for _, list := range []map[string]string{disguises(), escaped(), pages()} {
 		for _, s := range list {
 			texts = append(texts, s)
 		}

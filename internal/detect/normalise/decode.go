@@ -96,17 +96,17 @@ func unicodeEscape(b []byte) (r rune, ok bool) {
 	return hex4(b[2:]), true
 }
 
-// unescapeText returns a copy of any text with the escapes of JSON decoded once, or
-// nil when it has none. Backslashes in front of anything else stay.
-func unescapeText(src []byte) []byte {
-	var dst []byte
+// appendUnescaped appends any text to dst with the escapes of JSON decoded once.
+// Backslashes in front of anything else stay. found is false when there is no
+// escape; dst is then as it was.
+func appendUnescaped(dst, src []byte) (out []byte, found bool) {
 	for from, i := 0, 0; ; {
 		n := bytes.IndexByte(src[i:], '\\')
 		if n < 0 {
-			if dst == nil {
-				return nil
+			if !found {
+				return dst, false
 			}
-			return append(dst, src[from:]...)
+			return append(dst, src[from:]...), true
 		}
 		i += n
 		r, size := escapeAt(src[i:])
@@ -114,9 +114,7 @@ func unescapeText(src []byte) []byte {
 			i++
 			continue
 		}
-		if dst == nil {
-			dst = make([]byte, 0, len(src)) // no escape is shorter than its character
-		}
+		found = true
 		dst = utf8.AppendRune(append(dst, src[from:i]...), r)
 		i += size
 		from = i

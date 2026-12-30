@@ -19,6 +19,7 @@ const (
 	classAmp                         // &
 	classPercent                     // %
 	classBackslash                   // \
+	classLess                        // <
 )
 
 var classes = func() (t [256]class) {
@@ -34,6 +35,7 @@ var classes = func() (t [256]class) {
 	t['&'] = classAmp
 	t['%'] = classPercent
 	t['\\'] = classBackslash
+	t['<'] = classLess
 	return t
 }()
 

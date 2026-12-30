@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"hash/maphash"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 
@@ -58,6 +59,7 @@ type pending struct {
 	text  []byte
 	kind  Kind
 	depth int
+	own   bool // the text is in a buffer of the Normaliser and in no other pending
 	reading
 }
 
@@ -67,19 +69,20 @@ const maxEscapes = 2
 
 // reading says how a text is read. The zero value is the first reading of every
 // text. Others are queued only when the text gives a reason for them, so a text
-// without escapes or terminal codes pays nothing. Each one goes on from the text
+// without escapes, tags or terminal codes pays nothing. Each one goes on from the text
 // of the one before, and none replaces another: what one hides, another shows.
 //
-// A text has at most 2 * (1 + maxEscapes) readings: the two for terminal codes,
-// and for each of them the text as it is and with escapes decoded once and twice.
-// All of them count for MaxOutputBytes.
+// A text has at most 2 * (2 + maxEscapes) readings: the two for terminal codes, and
+// for each of them the text as it is, with escapes decoded once and twice, and then
+// without HTML tags. All of them count for MaxOutputBytes.
 type reading struct {
 	keepFinal bool // see appendWithoutCSI
 	forked    bool // the reading with keepFinal is queued, or is this one
 	escapes   int  // how often escapes were decoded
+	stripped  bool // without HTML tags; always the last reading
 }
 
-func (r reading) first() bool { return !r.keepFinal && r.escapes == 0 }
+func (r reading) first() bool { return r == reading{} }
 
 // Normaliser makes the views of the values of one call. It keeps its buffers, so
 // it can be reused after Reset. It is not safe for concurrent use.
@@ -94,13 +97,14 @@ type Normaliser struct {
 
 	scratch [2][]byte // the steps write to these in turn
 	turn    int
-	joined  []byte // lines of a base64 run
-	data    []byte // decoded from base64
-	view    []byte // text of the last View
-	tags    []byte // tag characters of the current view
-	wide    bool   // the current view has letters that may look Latin
-	coded   bool   // the current view had terminal codes
-	again   bool   // the current view is not the first reading of its text
+	joined  []byte   // lines of a base64 run
+	data    []byte   // decoded from base64
+	view    []byte   // text of the last View
+	spare   [][]byte // for the texts of readings
+	tags    []byte   // tag characters of the current view
+	wide    bool     // the current view has letters that may look Latin
+	coded   bool     // the current view had terminal codes
+	again   bool     // the current view is not the first reading of its text
 
 	seed maphash.Seed
 	seen map[uint64]struct{} // texts found in base64 in the current value
@@ -128,6 +132,15 @@ func (n *Normaliser) Release(maxBuffer int) {
 		}
 		clear((*b)[:cap(*b)])
 	}
+	spare := n.spare[:0]
+	for _, b := range n.spare {
+		if cap(b) <= maxBuffer {
+			clear(b[:cap(b)])
+			spare = append(spare, b)
+		}
+	}
+	clear(n.spare[len(spare):])
+	n.spare = spare
 }
 
 func (n *Normaliser) dropQueue() {
@@ -184,6 +197,9 @@ func (n *Normaliser) Next() (v View, ok bool, err error) {
 	n.queue[n.next].text = nil
 	n.next++
 	n.view, err = n.process(n.view[:0], p, true)
+	if p.own && (p.forked || !n.coded) { // or else a new reading holds it, too
+		n.keep(p.text)
+	}
 	if err != nil {
 		return View{}, false, err
 	}
@@ -225,16 +241,11 @@ func (n *Normaliser) process(dst []byte, p pending, search bool) ([]byte, error)
 	if n.coded && !p.forked {
 		p.forked = true // also for the readings that follow this one
 		again := p
-		again.keepFinal = true
+		again.keepFinal, again.own = true, false
 		n.queue = append(n.queue, again)
 	}
-	if f&classBackslash != 0 && p.escapes < maxEscapes {
-		if decoded := unescapeText(text); decoded != nil {
-			next := p
-			next.text = decoded
-			next.escapes++
-			n.queue = append(n.queue, next)
-		}
+	if f&(classBackslash|classLess) != 0 && !p.stripped {
+		n.queueNext(p, text, f)
 	}
 	if len(n.tags) > 0 && !p.keepFinal {
 		// A tag character takes at least four bytes, so tags inside tags end.
@@ -249,6 +260,40 @@ func (n *Normaliser) process(dst []byte, p pending, search bool) ([]byte, error)
 		text = n.latinise(text)
 	}
 	return n.finish(dst, text, f)
+}
+
+// queueNext queues the reading that follows p, whose decoded text is text.
+func (n *Normaliser) queueNext(p pending, text []byte, f class) {
+	var b []byte
+	if last := len(n.spare) - 1; last >= 0 {
+		b, n.spare = n.spare[last], n.spare[:last]
+	}
+	p.own = true
+	var ok bool
+	if f&classBackslash != 0 && p.escapes < maxEscapes {
+		if b, ok = appendUnescaped(slices.Grow(b, len(text)), text); ok {
+			p.text = b
+			p.escapes++
+			n.queue = append(n.queue, p)
+			return
+		}
+	}
+	if f&classLess != 0 && mayHoldTag(text) {
+		if b, ok = appendWithoutTags(slices.Grow(b, len(text)), text); ok {
+			p.text = b
+			p.stripped = true
+			n.queue = append(n.queue, p)
+			return
+		}
+	}
+	n.keep(b)
+}
+
+// keep saves the buffer of a reading for the next one.
+func (n *Normaliser) keep(b []byte) {
+	if cap(b) > 0 && len(n.spare) < 2 { // two are in use at most, unless a call has many values with readings
+		n.spare = append(n.spare, b[:0])
+	}
 }
 
 // finish appends text to dst after the last step.
