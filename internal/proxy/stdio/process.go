@@ -196,7 +196,7 @@ func (p *Process) run(cmd *exec.Cmd, started chan<- error) {
 	p.tree.free()
 	p.tree = nil
 	p.mu.Unlock()
-	p.log.Info("the process of the MCP server ended", "state", cmd.ProcessState.String(), "uptime", time.Since(begin).Round(time.Millisecond))
+	p.log.Info("the process of the MCP server ended", "state", cmd.ProcessState.String(), "uptime", time.Since(begin).Round(time.Millisecond).String())
 	close(p.exited)
 }
 
