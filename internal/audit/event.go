@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -179,7 +180,7 @@ func newEvent(now time.Time, mode string, cc *pipeline.CallContext, out *pipelin
 // action first, so that many harmless hits cannot push out the one that counts.
 func (ev *event) addDetections(ds []pipeline.Detection) {
 	for i := range ds {
-		if ds[i].Label == "prompt_injection" {
+		if family, _, _ := strings.Cut(ds[i].Label, "."); family == "prompt_injection" { // the category follows
 			ev.MitreAtlas = []string{"AML.T0051"}
 			break
 		}

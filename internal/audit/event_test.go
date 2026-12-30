@@ -187,6 +187,19 @@ func TestManyDetections(t *testing.T) {
 	}
 }
 
+// TestAtlasTag: the detector adds the category to the label.
+func TestAtlasTag(t *testing.T) {
+	for label, want := range map[string]bool{
+		"prompt_injection": true, "prompt_injection.secrecy": true, "prompt_injections": false, "secret.aws": false, "": false,
+	} {
+		cc := testCall("x")
+		cc.Detections = []pipeline.Detection{{RuleID: "r", Label: label}}
+		if m := decode(t, recordOne(t, cc, allowed())); (m["mitre_atlas"] != nil) != want {
+			t.Errorf("label %q: mitre_atlas = %v", label, m["mitre_atlas"])
+		}
+	}
+}
+
 // TestOddNumbers: no value of a stage can make an event impossible to encode.
 func TestOddNumbers(t *testing.T) {
 	cc := testCall("x")
