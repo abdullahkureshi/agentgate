@@ -401,7 +401,7 @@ func TestFullScan(t *testing.T) {
 			if !ok {
 				break
 			}
-			compare(v.Text, true)
+			compare(v.Text, v.Kind != normalise.Main)
 		}
 	}
 }

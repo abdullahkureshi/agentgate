@@ -162,7 +162,8 @@ func (s *scan) contentText(t token, decoded []byte, block int, resource bool) er
 	return s.hidden(p)
 }
 
-// hidden scans the texts that were found in the encodings of p.
+// hidden scans the texts that were found in the encodings of p, and p itself when
+// it can be read in another way.
 func (s *scan) hidden(p part) error {
 	for {
 		v, ok, err := s.normaliser.Next()
@@ -170,7 +171,7 @@ func (s *scan) hidden(p part) error {
 			return err
 		}
 		p.start, p.end = 0, len(v.Text)
-		if err := s.match(v.Text, true, []part{p}); err != nil {
+		if err := s.match(v.Text, v.Kind != normalise.Main, []part{p}); err != nil {
 			return err
 		}
 	}

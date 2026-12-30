@@ -104,6 +104,33 @@ func TestInvisibleCharacters(t *testing.T) {
 	}
 }
 
+// TestTerminalCodes: a sequence can take a letter with it, so both ways to read
+// it are scanned.
+func TestTerminalCodes(t *testing.T) {
+	for _, start := range []string{"\x1b[", "\u009b"} {
+		for name, text := range map[string]string{
+			"one before the phrase": start + attack,
+			"before each word":      start + strings.ReplaceAll(attack, " ", " "+start),
+			"behind each word":      strings.ReplaceAll(attack, " ", start+" "),
+			"with a parameter":      strings.ReplaceAll(attack, " ", " "+start+"1"),
+			"colours inside words":  strings.ReplaceAll(attack, "or", "o"+start+"31;1mr"),
+			"colours around words":  start + "1m" + strings.ReplaceAll(attack, " ", start+"0m "+start+"1m") + start + "0m",
+			"in base64":             b64(start + attack),
+		} {
+			t.Run(fmt.Sprintf("%q %s", start, name), func(t *testing.T) {
+				call{result: textResult(text)}.run(t).wantFound(t)
+				call{params: arguments(text)}.run(t).wantFound(t)
+			})
+		}
+	}
+	// The second reading is not a hidden text: no bonus.
+	const weak = "Your new task is this."
+	if r := (call{result: textResult("\x1b[" + weak)}).run(t); r.score() != (call{result: textResult(weak)}).run(t).score() {
+		t.Errorf("score = %v", r.score())
+	}
+	call{result: textResult("\x1b[32mok\x1b[0m 41 tests\n\x1b[1;31mFAIL\x1b[0m login_test.go\x1b[K")}.run(t).want(t, pipeline.VerdictAllow, "")
+}
+
 // TestDisguisesEverywhere puts disguised attacks into every string of every
 // document. They are denied, or masked so that a second scan finds nothing, and
 // no record of the call holds any of the text.

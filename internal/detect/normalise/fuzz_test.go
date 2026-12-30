@@ -41,7 +41,7 @@ func checkClean(t *testing.T, value []byte) {
 	t.Helper()
 	n := &Normaliser{}
 	n.Reset(context.Background())
-	got, f, err := n.clean(value, classify(value))
+	got, f, err := n.clean(value, classify(value), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,10 +87,14 @@ func TestCleanCharacters(t *testing.T) {
 	check(0xE0000, 0xE1000, 7)
 }
 
+func hasCSI(b []byte) bool {
+	return bytes.Contains(b, []byte("\x1b[")) || bytes.Contains(b, []byte(c1CSI))
+}
+
 func FuzzNormalise(f *testing.F) {
 	for _, s := range []string{
 		phrase, "Іgnоrе", std(phrase), nest(phrase, 4), percent(percent(phrase)), tagged(phrase), fullWidth(phrase),
-		`{"a":"\u0049\ud83d\ude00\n"}`, "&#x49;&amp;amp;&eacute;", "\x1b[31mx", "\ufdfa\u0301\u1100\u1161", "%FF%41", "İẞⱯǅ",
+		`{"a":"\u0049\ud83d\ude00\n"}`, "&#x49;&amp;amp;&eacute;", "\x1b[31mx", "\u009b1 \x1b[Ig", "\ufdfa\u0301\u1100\u1161", "%FF%41", "İẞⱯǅ",
 		wrap(std(phrase+phrase), 70, "\r\n"),
 	} {
 		f.Add([]byte(s))
@@ -125,7 +129,7 @@ func FuzzNormalise(f *testing.F) {
 				t.Fatal(err)
 			}
 			// The steps that skip plain characters agree with the plain way.
-			if !member && err == nil && utf8.Valid(value) && !bytes.Contains(value, []byte("\x1b[")) {
+			if !member && err == nil && utf8.Valid(value) && !hasCSI(value) {
 				checkClean(t, value)
 			}
 			// Both paths through the last step agree.

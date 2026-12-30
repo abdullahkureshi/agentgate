@@ -3,6 +3,7 @@
 package normalise
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"unicode"
@@ -34,7 +35,8 @@ var (
 // Kind says where the text of a view was found.
 type Kind uint8
 
-// Kinds of views.
+// Kinds of views. Next returns a view of the kind Main when a value can be read
+// in more than one way: it is not a hidden text.
 const (
 	Main   Kind = iota // the value itself
 	Base64             // decoded from base64
@@ -51,6 +53,15 @@ type pending struct {
 	text  []byte
 	kind  Kind
 	depth int
+	reading
+}
+
+// reading says how a text is read. The zero value is the first reading of every
+// text. Another one is queued only when the text gives a reason for it, so other
+// texts pay nothing. There are at most two readings of a text.
+type reading struct {
+	keepFinal bool // see appendWithoutCSI
+	forked    bool // the reading with keepFinal is queued, or is this one
 }
 
 // Normaliser makes the views of the values of one call. It keeps its buffers, so
@@ -70,6 +81,7 @@ type Normaliser struct {
 	view    []byte // text of the last View
 	tags    []byte // tag characters of the current view
 	wide    bool   // the current view has letters that may look Latin
+	coded   bool   // the current view had terminal codes
 }
 
 // Reset prepares n for the next call.
@@ -99,8 +111,9 @@ func (n *Normaliser) dropQueue() {
 
 // Append appends the main view of value to dst and queues its hidden views for
 // Next. White space at the start of value joins a separator at the end of dst.
+// value must stay as it is until Next has returned all views.
 func (n *Normaliser) Append(dst, value []byte) ([]byte, error) {
-	return n.process(dst, value, 0, true)
+	return n.process(dst, pending{text: value}, true)
 }
 
 // AppendBase64 is Append for a member that MCP defines as base64. The decoded
@@ -115,7 +128,7 @@ func (n *Normaliser) AppendBase64(dst, value []byte) ([]byte, error) {
 	if err := n.queueDecoded(0); err != nil {
 		return dst, err
 	}
-	return n.process(dst, value, 0, false)
+	return n.process(dst, pending{text: value}, false)
 }
 
 // Pending reports whether Next has a view or an error to return.
@@ -131,7 +144,7 @@ func (n *Normaliser) Next() (v View, ok bool, err error) {
 	p := n.queue[n.next]
 	n.queue[n.next].text = nil
 	n.next++
-	n.view, err = n.process(n.view[:0], p.text, p.depth, true)
+	n.view, err = n.process(n.view[:0], p, true)
 	if err != nil {
 		return View{}, false, err
 	}
@@ -156,24 +169,30 @@ func (n *Normaliser) swap() *[]byte {
 	return b
 }
 
-func (n *Normaliser) process(dst, text []byte, depth int, search bool) ([]byte, error) {
+func (n *Normaliser) process(dst []byte, p pending, search bool) ([]byte, error) {
+	text := p.text
 	if err := n.work(len(text)); err != nil {
 		return dst, err
 	}
-	n.tags, n.wide = n.tags[:0], false
+	n.tags, n.wide, n.coded = n.tags[:0], false, false
 	f := classify(text)
 	if f != 0 { // most strings need none of the steps
 		var err error
-		if text, f, err = n.decode(text, f); err != nil {
+		if text, f, err = n.decode(text, f, p.keepFinal); err != nil {
 			return dst, err
 		}
 	}
-	if len(n.tags) > 0 {
+	if n.coded && !p.forked {
+		again := p
+		again.keepFinal, again.forked = true, true
+		n.queue = append(n.queue, again)
+	}
+	if len(n.tags) > 0 && !p.keepFinal {
 		// A tag character takes at least four bytes, so tags inside tags end.
-		n.queue = append(n.queue, pending{text: append([]byte(nil), n.tags...), kind: Tags, depth: depth})
+		n.queue = append(n.queue, pending{text: append([]byte(nil), n.tags...), kind: Tags, depth: p.depth})
 	}
 	if search && len(text) >= minCandidate {
-		if err := n.findBase64(text, depth); err != nil {
+		if err := n.findBase64(text, p.depth); err != nil {
 			return dst, err
 		}
 	}
@@ -193,7 +212,7 @@ func (n *Normaliser) process(dst, text []byte, depth int, search bool) ([]byte, 
 }
 
 // decode cleans text and decodes what is encoded in place.
-func (n *Normaliser) decode(text []byte, f class) ([]byte, class, error) {
+func (n *Normaliser) decode(text []byte, f class, keepFinal bool) ([]byte, class, error) {
 	if f&classWide != 0 && !utf8.Valid(text) {
 		return nil, 0, ErrUnprocessable
 	}
@@ -203,25 +222,27 @@ func (n *Normaliser) decode(text []byte, f class) ([]byte, class, error) {
 		text, unescaped = n.unescapeJSON(text), true
 		f = classify(text)
 	}
-	text, f, err := n.clean(text, f)
+	text, f, err := n.clean(text, f, keepFinal)
 	if err != nil {
 		return nil, 0, err
 	}
 	if !unescaped && f&classBackslash != 0 && isJSON(text) {
 		text = n.unescapeJSON(text)
-		if text, f, err = n.clean(text, classify(text)); err != nil {
+		if text, f, err = n.clean(text, classify(text), keepFinal); err != nil {
 			return nil, 0, err
 		}
 	}
 	for pass := 0; f&(classAmp|classPercent) != 0; pass++ {
 		next, changed := n.decodeOnce(text, f)
 		if !changed {
+			// decodeOnce may have used the buffer of text again, but then it wrote
+			// the same bytes at the same places.
 			break
 		}
 		if pass == MaxPasses {
 			return nil, 0, ErrTooLarge
 		}
-		if text, f, err = n.clean(next, classify(next)); err != nil {
+		if text, f, err = n.clean(next, classify(next), keepFinal); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -253,11 +274,13 @@ func (n *Normaliser) decodeOnce(text []byte, f class) (out []byte, changed bool)
 
 // clean removes terminal codes, applies NFKC, collects the tag characters and
 // removes what shows nothing.
-func (n *Normaliser) clean(text []byte, f class) ([]byte, class, error) {
-	if f&classEscape != 0 {
+func (n *Normaliser) clean(text []byte, f class, keepFinal bool) ([]byte, class, error) {
+	if f&classEscape != 0 || (f&classWide != 0 && bytes.Contains(text, []byte(c1CSI))) {
 		b := n.swap()
-		*b = appendWithoutCSI(*b, text)
+		var removed bool
+		*b, removed = appendWithoutCSI(*b, text, keepFinal)
 		text = *b
+		n.coded = n.coded || removed
 	}
 	if f&(classWide|classControl) == 0 {
 		return text, f, nil

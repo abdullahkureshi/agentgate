@@ -196,26 +196,58 @@ func percentByte(b []byte) (byte, bool) {
 	return hi<<4 | lo, ok1 && ok2
 }
 
-// appendWithoutCSI removes terminal control sequences: ESC [, up to 32 parameter
-// bytes and a final byte.
-func appendWithoutCSI(dst, src []byte) []byte {
+// c1CSI is the one character that means the same as ESC and [.
+const c1CSI = "\u009b"
+
+// appendWithoutCSI removes terminal control sequences: ESC [ or U+009B, up to 32
+// parameter bytes and a final byte.
+//
+// The final byte can also be the first letter of a word, because a reader that is
+// no terminal takes "ESC [Ignore" for "[Ignore". With keepFinal, only colours, as
+// in "ESC [31m", are removed as a whole. Of any other sequence the start and the
+// parameters go, and the rest stays. removed reports whether there was a sequence.
+func appendWithoutCSI(dst, src []byte, keepFinal bool) (out []byte, removed bool) {
 	const maxParams = 32
-	for {
-		i := bytes.Index(src, []byte("\x1b["))
-		if i < 0 {
-			return append(dst, src...)
+	esc, c1 := -1, -1 // the next start of each form, from pos on
+	for pos := 0; ; {
+		if esc < pos {
+			esc = indexFrom(src, pos, "\x1b[")
 		}
-		dst = append(dst, src[:i]...)
-		end := i + 2
-		for end < len(src) && end < i+2+maxParams && src[end] >= 0x20 && src[end] <= 0x3F {
-			end++
+		if c1 < pos {
+			c1 = indexFrom(src, pos, c1CSI)
 		}
-		if end < len(src) && src[end] >= 0x40 && src[end] <= 0x7E {
-			end++
-		} else { // not a sequence; the strip step drops the ESC
-			dst = append(dst, src[i:i+2]...)
-			end = i + 2
+		i := min(esc, c1)
+		dst = append(dst, src[pos:i]...)
+		if i == len(src) {
+			return dst, removed
 		}
-		src = src[end:]
+		start := i + 2 // both forms have two bytes
+		params := start
+		for params < len(src) && params < start+maxParams && src[params] >= 0x30 && src[params] <= 0x3F {
+			params++
+		}
+		pos = params
+		for pos < len(src) && pos < start+maxParams && src[pos] >= 0x20 && src[pos] <= 0x3F {
+			pos++
+		}
+		switch {
+		case pos == len(src) || src[pos] < 0x40 || src[pos] > 0x7E: // not a sequence; a later step drops the control
+			dst = append(dst, src[i:start]...)
+			pos = start
+		case keepFinal && (params == start || src[params] != 'm'):
+			pos = params
+			removed = true
+		default:
+			pos++
+			removed = true
+		}
 	}
+}
+
+// indexFrom returns the position of s in b from pos on, or the length of b.
+func indexFrom(b []byte, pos int, s string) int {
+	if i := bytes.Index(b[pos:], []byte(s)); i >= 0 {
+		return pos + i
+	}
+	return len(b)
 }

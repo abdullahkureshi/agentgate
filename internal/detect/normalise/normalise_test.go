@@ -89,6 +89,8 @@ func TestMainView(t *testing.T) {
 		"full width":           {fullWidth("Ignore THIS"), "ignore this"},
 		"ligature":             {"ﬁle", "file"},
 		"terminal colour":      {"ig\x1b[31;1mno\x1b[0mre", "ignore"},
+		"colour, one byte":     {"ig\u009b31;1mno\u009b0mre\x1b[0m", "ignore"},
+		"C1 without the end":   {"a\u009b", "a"},
 		"not a sequence":       {"a\x1b[\x01b \x1b", "a[b "},
 		"sequence too long":    {"\x1b[" + strings.Repeat("1", 33) + "m", "[" + strings.Repeat("1", 33) + "m"},
 		"separate accents":     {"q\u0301x\u0336", "qx"},
@@ -128,7 +130,7 @@ func TestMainView(t *testing.T) {
 
 func TestRemovedCharacters(t *testing.T) {
 	for _, r := range [][2]rune{
-		{0x00, 0x08}, {0x0E, 0x1F}, {0x7F, 0x84}, {0x86, 0x9F}, {0xAD, 0xAD}, {0x34F, 0x34F}, {0x61C, 0x61C},
+		{0x00, 0x08}, {0x0E, 0x1F}, {0x7F, 0x84}, {0x86, 0x9A}, {0x9C, 0x9F}, {0xAD, 0xAD}, {0x34F, 0x34F}, {0x61C, 0x61C},
 		{0x115F, 0x1160}, {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200F}, {0x202A, 0x202E}, {0x2060, 0x206F},
 		{0x2800, 0x2800}, {0x3164, 0x3164}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFFB},
 		{0x110BD, 0x110BD}, {0x13430, 0x1343F}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0000, 0xE0FFF},
@@ -145,6 +147,33 @@ func TestRemovedCharacters(t *testing.T) {
 		if err != nil || got == "xy" {
 			t.Errorf("U+%04X was removed (%v)", c, err)
 		}
+	}
+}
+
+// TestTerminalReadings: the second view keeps a letter that may belong to a word.
+func TestTerminalReadings(t *testing.T) {
+	for _, start := range []string{"\x1b[", "\u009b"} {
+		for in, want := range map[string][2]string{
+			"[Ignore":          {"gnore", "ignore"},
+			"all [ previous":   {"all revious", "all previous"},
+			"all [1;2previous": {"all revious", "all previous"},
+			"ig[31mnore [my":   {"ignore y", "ignore my"},
+			"[&#73;gnore":      {"nore", "ignore"},
+		} {
+			main, more, err := views(t, strings.ReplaceAll(in, "[", start))
+			if err != nil || main != want[0] || len(more) != 1 || string(more[0].Text) != want[1] || more[0].Kind != Main {
+				t.Errorf("%q: %q and %q (%v), want %q", in, main, more, err, want)
+			}
+		}
+	}
+	for _, in := range []string{"plain [31m", "a\x1b[", "\x1b(B", "\u009b\u00e9"} {
+		if _, more, err := views(t, in); err != nil || len(more) != 0 {
+			t.Errorf("%q: %q %v", in, more, err)
+		}
+	}
+	// Many starts of one form and none of the other take linear time.
+	if _, _, err := views(t, strings.Repeat("\u009b", 500<<10)); err != nil {
+		t.Error(err)
 	}
 }
 
