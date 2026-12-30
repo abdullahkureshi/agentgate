@@ -127,8 +127,12 @@ func TestPending(t *testing.T) {
 	}, nil)
 	opening := b.start(initialize)
 	receive(t, "initialize at the server", reached)
-	for _, raw := range []string{legacyTool("1"), modernTool("2"), strings.Replace(initialize, `"id":0`, `"id":3`, 1)} {
+	// The second initialize comes first, because its end must not end the wait.
+	for _, raw := range []string{strings.Replace(initialize, `"id":0`, `"id":3`, 1), legacyTool("1"), modernTool("2")} {
 		contains(t, b.exchange(raw), `"code":-32600`)
+	}
+	if n := b.link.count("tools/call"); n != 0 {
+		t.Errorf("%d calls reached the server during initialize", n)
 	}
 	b.exchange(cancelOf("0")) // MCP forbids it
 	close(release)
