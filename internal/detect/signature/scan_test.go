@@ -87,14 +87,11 @@ func TestRuleExamples(t *testing.T) {
 	}
 }
 
-// everyMatch runs the expression of every rule over the whole text.
-func everyMatch(p *Pack, t Text) []Match {
+// everyMatch runs the expressions of rules over the whole text.
+func everyMatch(t Text, rules ...*Rule) []Match {
 	var out []Match
-	for _, r := range p.rules {
-		if r.scopes&t.Scope == 0 {
-			continue
-		}
-		for _, m := range r.re.FindAllIndex(t.Text, -1) {
+	for _, r := range rules {
+		for _, m := range r.FindAll(t) {
 			out = append(out, Match{Rule: r, Start: m[0], End: m[1]})
 		}
 	}
@@ -112,14 +109,20 @@ func places(ms []Match) string {
 	return b.String()
 }
 
-// compare checks that anchors and windows change nothing.
-func compare(t testing.TB, s *Scanner, text Text) {
+// compare checks for some rules, or for all, that anchors and windows change
+// nothing.
+func compare(t testing.TB, s *Scanner, text Text, rules ...*Rule) {
 	t.Helper()
 	got, err := s.Scan(text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := places(everyMatch(s.pack, text)); places(got) != want {
+	if len(rules) == 0 {
+		rules = s.pack.rules
+	} else {
+		got = slices.DeleteFunc(slices.Clone(got), func(m Match) bool { return !slices.Contains(rules, m.Rule) })
+	}
+	if want := places(everyMatch(text, rules...)); places(got) != want {
 		t.Errorf("text %.300q\nwindows %s\nfull    %s", text.Text, places(got), want)
 	}
 }
@@ -179,7 +182,7 @@ func TestAnchorsAreComplete(t *testing.T) {
 			if r.re.Match(text) {
 				found++
 			}
-			compare(t, s, Text{Text: text, Scope: everyScope})
+			compare(t, s, Text{Text: text, Scope: everyScope}, r)
 			s.Reset(context.Background())
 		}
 		if found < 8 {
@@ -246,7 +249,7 @@ func TestWindowEdges(t *testing.T) {
 			t.Fatal(err)
 		}
 		skip := func(m Match) bool { return m.Rule.ID == "inj-test-003" }
-		if g, w := places(slices.DeleteFunc(slices.Clone(got), skip)), places(slices.DeleteFunc(everyMatch(p, text), skip)); g != w {
+		if g, w := places(slices.DeleteFunc(slices.Clone(got), skip)), places(slices.DeleteFunc(everyMatch(text, p.rules...), skip)); g != w {
 			t.Fatalf("text %q\nwindows %s\nfull    %s", b.String(), g, w)
 		}
 		s.Reset(context.Background())

@@ -87,6 +87,15 @@ type anchorUse struct {
 // cueRule marks a cue word for the quotation discount.
 const cueRule = -1
 
+// FindAll returns the place of every match of r in t. It reads the whole text;
+// Scanner.Scan finds the same matches faster, and tests compare the two.
+func (r *Rule) FindAll(t Text) [][]int {
+	if r.scopes&t.Scope == 0 {
+		return nil
+	}
+	return r.re.FindAllIndex(t.Text, -1)
+}
+
 // Name returns the name of the pack.
 func (p *Pack) Name() string { return p.name }
 

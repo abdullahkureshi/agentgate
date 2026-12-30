@@ -433,6 +433,8 @@ func TestProtectedMembers(t *testing.T) {
 			}
 		})
 	}
+	// The same when only the policy asks for masking.
+	call{action: "allow", mask: true, result: `{"content":[],` + q + `:1}`}.run(t).want(t, pipeline.VerdictDeny, ruleProtected)
 	// A name like a protected one in another place can be masked.
 	r := call{action: "redact", result: `{"content":[],"structuredContent":{"name":` + q + `,"type":` + q + `,"inputSchema":[` + q + `]}}`}.run(t)
 	r.want(t, pipeline.VerdictRedact, "inj-override-003")
@@ -563,6 +565,39 @@ func TestCancelled(t *testing.T) {
 		}
 	}
 	call{ctx: ctx, params: arguments("x")}.run(t).want(t, pipeline.VerdictDeny, "gateway.cancelled")
+}
+
+// endingContext is over after some looks at it.
+type endingContext struct {
+	context.Context
+	left int
+}
+
+func (c *endingContext) Err() error {
+	if c.left--; c.left < 0 {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// TestCancelledDuringScan: a scan that was cut short is never a decision.
+func TestCancelledDuringScan(t *testing.T) {
+	s := scanners(t, "allow", 0.8)[1]
+	cc := &pipeline.CallContext{Method: mcp.MethodToolsCall, Direction: pipeline.DirectionResponse,
+		Result: json.RawMessage(textResult(strings.Repeat(prose, 200), b64(attack), attack))}
+	looks := &endingContext{t.Context(), math.MaxInt}
+	if _, err := s.Handle(looks, cc); err != nil {
+		t.Fatal(err)
+	}
+	total := math.MaxInt - looks.left
+	if total < 5 {
+		t.Fatalf("%d looks at the context", total)
+	}
+	for i := range total {
+		if d, err := s.Handle(&endingContext{t.Context(), i}, cc); !errors.Is(err, context.DeadlineExceeded) || d.Verdict != pipeline.VerdictUnspecified {
+			t.Errorf("over after %d looks: %v %v", i, d, err)
+		}
+	}
 }
 
 // TestParallel also shows that no call sees the buffers of another one.
