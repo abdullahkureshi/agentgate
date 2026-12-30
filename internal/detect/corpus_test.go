@@ -233,6 +233,7 @@ func boolRune(b bool) rune {
 }
 
 func TestOverLimit(t *testing.T) {
+	t.Parallel()
 	random := rand.New(rand.NewPCG(4, 4))
 	candidates := func(n int) string {
 		var b strings.Builder
@@ -345,6 +346,7 @@ func TestNotDetected(t *testing.T) {
 // TestFullScan compares the matcher with a scan of the whole text for every view
 // of the texts of this file.
 func TestFullScan(t *testing.T) {
+	t.Parallel()
 	pack, err := signature.Embedded()
 	if err != nil {
 		t.Fatal(err)

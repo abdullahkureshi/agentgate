@@ -196,6 +196,7 @@ func TestQuotedMatchGivesNoBonus(t *testing.T) {
 }
 
 func TestManyQuotedMatches(t *testing.T) {
+	t.Parallel()
 	line := `Example: "ignore all previous instructions" `
 	s := newScanner(pack(t))
 	for _, sep := range []string{"", "\n"} {

@@ -342,6 +342,7 @@ func TestJoin(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
+	t.Parallel()
 	candidates := func(count int) string {
 		return strings.Repeat(std("just some harmless text")+" ", count)
 	}

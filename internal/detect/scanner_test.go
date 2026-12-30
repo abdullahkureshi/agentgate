@@ -442,6 +442,7 @@ func TestProtectedMembers(t *testing.T) {
 
 // TestRedactChecksItsOutput: the masked payload is read again like any message.
 func TestRedactChecksItsOutput(t *testing.T) {
+	t.Parallel()
 	// The view of a tools/call result rejects this one, also before masking.
 	bad := `{"content":[{"type":"text","text":` + quote(attack) + `,"Text":"x"}]}`
 	call{action: "redact", result: bad}.run(t).want(t, pipeline.VerdictDeny, ruleUnprocessable)
