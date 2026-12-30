@@ -2,7 +2,7 @@
 
 An open-source, self-hosted security gateway that sits between AI agents and MCP servers and enforces policy on every tool call.
 
-> **Pre-alpha, work in progress. Not ready for use.** The gateway does not proxy or enforce anything yet. Today the repository holds the project skeleton, the CI workflow and a binary that prints its version, validates a configuration file, makes agent keys and verifies an audit log. There are no releases.
+> **Pre-alpha, work in progress. Not ready for production.** `agentgate stdio` runs one MCP server on stdio behind the gateway. It checks the key of the agent, allows or denies tools by name, and writes a hash-chained audit log. **It does not look at the content of calls and results yet:** there is no detection of secrets, personal data or prompt injection, no policy engine, no approvals and no HTTP transport. There are no releases.
 
 ## What exists today
 
@@ -12,11 +12,14 @@ Requirements: Go 1.26 or newer. `make test` uses the race detector, so it also n
 go run ./cmd/agentgate --version   # prints "agentgate dev"
 go run ./cmd/agentgate config validate examples/gateway.yaml   # prints OK or every problem
 go run ./cmd/agentgate key generate   # prints a new agent key and its hash
+go run ./cmd/agentgate stdio --config gateway.yaml   # runs an MCP server behind the gateway, for a client that starts it
 make lint test                     # golangci-lint (with gofmt), actionlint, go test -race
 make                               # lists the available targets
 ```
 
 `agentgate` without `--version`, or with any extra argument, prints usage and exits with code 2. `agentgate config validate` exits with code 2 for an invalid file; the fields and defaults are described in [docs/configuration.md](docs/configuration.md), agents and tool access in [docs/agents-and-access.md](docs/agents-and-access.md). `agentgate audit verify <file>` checks the hash chains of an audit log, see [docs/audit.md](docs/audit.md).
+
+To put the gateway between Claude Code and an MCP server, follow [docs/clients/claude-code.md](docs/clients/claude-code.md). [`examples/stdio.yaml`](examples/stdio.yaml) is a configuration that works today; `examples/gateway.yaml` shows the complete design and does not start yet.
 
 ## Design and plan
 

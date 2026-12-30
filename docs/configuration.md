@@ -3,10 +3,10 @@
 AgentGate reads one YAML file, `gateway.yaml`. The file is validated when it is loaded: an invalid file stops the gateway with a list of every problem and its field path (fail closed, [ADR-003](adr/ADR-003-fail-closed-default.md)).
 
 - Schema: [`schemas/gateway.schema.json`](../schemas/gateway.schema.json) (JSON Schema draft 2020-12). Editors with YAML schema support can use it for completion.
-- Example: [`examples/gateway.yaml`](../examples/gateway.yaml), the example from the [specification](SPEC.md). It has no `agents`, so every call would be denied; [`examples/agents.yaml`](../examples/agents.yaml) shows agents and access rules.
+- Example: [`examples/gateway.yaml`](../examples/gateway.yaml), the example from the [specification](SPEC.md). It asks for parts that do not exist yet, so the gateway does not start with it. [`examples/stdio.yaml`](../examples/stdio.yaml) does start; [`examples/agents.yaml`](../examples/agents.yaml) shows agents and access rules.
 - Go package: `internal/config` (`config.Load`).
 
-> **Status:** T-03 loads and validates the file. The parts of the gateway that use each section are built by later tasks (named in the tables), so a valid setting may not have an effect yet.
+> **Status:** some sections are for parts of the gateway that later tasks build (named in the tables). `agentgate config validate` accepts them, but valid does not mean available: see [What does not work yet](#what-does-not-work-yet).
 
 ## Check a file
 
@@ -26,6 +26,23 @@ invalid configuration gateway.yaml: 3 problems
 ```
 
 Problems are found in two passes. The first checks YAML syntax, the schema (structure, types, allowed values, ranges, unknown keys) and the placement of `${...}` references. The cross-field checks (marked "cross-field" below) run once the first pass is clean.
+
+## What does not work yet
+
+`agentgate stdio` does not start with a setting that it cannot honour, so that nobody relies on a protection that is not there. It names each field and exits with code 2.
+
+| Setting | On `agentgate stdio` |
+| --- | --- |
+| `detectors.*` with `enabled: true` and `required: true` | Refused. `secrets` and `injection` are on by default, so switch them off explicitly |
+| `detectors.pii` and `detectors.ml` with `required: false` | A warning in the log; nothing is checked |
+| `policy`, `approvals`, `limits.default`, `limits.per_agent`, `limits.per_tool`, and `pin_file` of the chosen upstream | Refused |
+| `audit.sinks` with `stdout` | Refused: standard output carries MCP messages |
+| `audit.sinks` with `otlp` or `syslog` | Refused |
+| `audit.file.path` or `audit.file.dir` that is not absolute | Refused: the client chooses the current directory |
+| An upstream with transport `http` | Cannot be chosen |
+| `listen` | Ignored |
+
+On Unix, the file is also refused when every user can write to it, because it names a program to run.
 
 ## Rules for the file
 
@@ -82,7 +99,7 @@ Error messages name the field and the variable, never a value. They do repeat na
 | `name` | string | required | Lower case letters, digits, `-` and `_`, up to 63 characters. Cross-field: unique. |
 | `transport` | `http` \| `stdio` | required | |
 | `url` | `http://` or `https://` URL | | Cross-field: required for `http`, not allowed for `stdio`; must have a host, a valid query string and no credentials. |
-| `command` | list of strings | | Program and arguments. Cross-field: required for `stdio`, not allowed for `http`. |
+| `command` | list of strings | | Program and arguments, started without a shell. The program is an absolute path or a name in `PATH`; batch files (`.cmd`, `.bat`) are refused on Windows ([what to do](clients/claude-code.md#windows)). Cross-field: required for `stdio`, not allowed for `http`. |
 | `env` | map of variable name to secret | none | Cross-field: `stdio` only. Variables for the MCP server, see below. Names have letters, digits and `_` and do not start with a digit. At most 64, and no two that differ only in case. `${AGENTGATE_KEY}`, the key of the agent, is refused. |
 | `cwd` | absolute path | directory of `gateway.yaml` | Cross-field: `stdio` only. Working directory of the MCP server. |
 | `pin_file` | path | none | Tool-definition pin file (FR-09). |

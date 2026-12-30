@@ -2,7 +2,7 @@
 
 Two sections of `gateway.yaml` decide who may call which tool (FR-02): `agents` lists the agents and the hashes of their keys, `access` lists what they may do. All fields are in the [configuration reference](configuration.md#agents). A complete example is [`examples/agents.yaml`](../examples/agents.yaml).
 
-> **Status:** T-08 implements both checks as pipeline stages. There is no transport yet, so no agent can connect. How a client passes its key is part of T-05 (stdio) and T-06 (HTTP).
+> **Status:** both checks work with `agentgate stdio`. How a client passes its key over HTTP is part of T-06.
 
 ## Add an agent
 
@@ -27,6 +27,15 @@ Two sections of `gateway.yaml` decide who may call which tool (FR-02): `agents` 
 > **Warning:** never hash a password or anything else that a person chose. The hash is SHA-256 without a salt. That is safe for a key with 256 random bits, but a password can often be guessed from its hash quickly.
 
 Without agents, every call is denied. Authentication is enforced in shadow mode too. A missing, empty, unknown or over-long key (more than 512 bytes) always gets the same answer.
+
+### Pass the key on stdio
+
+`agentgate stdio` takes the key of its client from one of two places, and does not start when both or none are given:
+
+- the environment variable `AGENTGATE_KEY`,
+- a file, with `--key-file <path>`. It has at most 4 KiB. One line end at the end is ignored, everything else belongs to the key. On Unix, the group and others must not have access to it (mode `0600`).
+
+There is no option for the key itself, because other programs can read command lines. The gateway does not pass the key on to the MCP server. An unknown key does not stop the start: every call is denied and recorded. A complete example is in the [guide for Claude Code](clients/claude-code.md).
 
 ### Rotate a key
 
