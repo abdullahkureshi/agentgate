@@ -94,7 +94,7 @@ Tests pin both lists, so a change in either has to change this page.
 
 ## Speed
 
-The scanner looks for keywords in one pass and runs an expression only around them. The goal is less than 2 ms at the 95th percentile for a 64 KiB result, normalisation included. Measure it on your machine:
+The scanner looks for keywords in one pass and runs an expression only around them. The goal is less than 2 ms at the 95th percentile for a 64 KiB result, normalisation included. On a laptop with an Intel Core i5-13420H, prose, code, JSON, logs, German and Urdu text, and base64 take 1.3 to 2.0 ms. Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB and up to about 1 s for 1 MiB. The limit for the expressions ends such a scan with a denial. Measure it on your machine:
 
 ```bash
 go test ./internal/detect -run '^$' -bench .

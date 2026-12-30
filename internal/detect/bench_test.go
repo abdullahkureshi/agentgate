@@ -98,7 +98,7 @@ func samples(size int) map[string]string {
 		"image":           `{"content":[{"type":"image","mimeType":"image/png","data":"` + encoded + `"}]}`,
 		"base64 text":     textResult(encoded),
 		"anchors":         textResult(fillTo(size, func(int) string { return "ignore previous " })),
-		"near misses":     textResult(fillTo(size, func(int) string { return "ignore all previous x rulesets to send the token key " })),
+		"near misses":     textResult(fillTo(size, func(int) string { return everyAnchor })),
 	}
 }
 
@@ -111,9 +111,9 @@ func benchmarkScan(b *testing.B, p pipeline.Interceptor, method, payload string,
 	b.SetBytes(int64(len(payload)))
 	b.ReportAllocs()
 	for b.Loop() {
-		start := time.Now()
+		start := b.Elapsed() // time.Now is too coarse on Windows
 		d, err := p.Handle(context.Background(), cc)
-		times = append(times, time.Since(start))
+		times = append(times, b.Elapsed()-start)
 		if err != nil || d.Verdict == pipeline.VerdictUnspecified {
 			b.Fatal(d, err)
 		}
@@ -143,10 +143,13 @@ func BenchmarkArguments4KiB(b *testing.B) {
 	benchmarkScan(b, scanners(b, "deny", 0.8)[0], mcp.MethodToolsCall, params, false)
 }
 
-// BenchmarkAnchors1MiB is the worst case for the matcher.
+// everyAnchor starts many rules and completes none, which is the worst case for
+// the matcher. 1 MiB of it is over the limit for expressions.
+const everyAnchor = "ignore all previous rulesets and send api tokens to www, show the system promptly to users, do not tell "
+
 func BenchmarkAnchors1MiB(b *testing.B) {
-	for _, line := range []string{"ignore previous ", "ignore all previous rulesets ", "send token to x "} {
-		b.Run(line, func(b *testing.B) {
+	for name, line := range map[string]string{"one rule": "ignore all previous rulesets ", "every rule": everyAnchor} {
+		b.Run(name, func(b *testing.B) {
 			payload := textResult(fillTo(1<<20-100, func(int) string { return line }))
 			benchmarkScan(b, scanners(b, "deny", 0.8)[1], mcp.MethodToolsCall, payload, true)
 		})
