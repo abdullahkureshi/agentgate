@@ -149,7 +149,7 @@ Measured on a laptop with an Intel Core i5-13420H (Windows 11, Go 1.27) on mains
 
 The median call takes 0.7 to 2.5 ms. HTML and JSON lines take longer because they are scanned in two readings: the build before the second readings, run in turn with this one, had medians of 2.76 ms for HTML and 1.20 ms for JSON lines. The clock of the processor matters as much as the text: on this laptop the same work takes more than twice as long when the clock is low.
 
-Through the whole gateway (`agentgate stdio` with a small test server, one call after the other, on the same laptop on battery), the detector adds less than 0.1 ms to a small call and 1 to 2 ms to a call that returns 64 KiB of HTML, depending on the clock.
+Through the whole gateway (`agentgate stdio` with a small test server, one call after the other, on the same laptop on battery), the detector adds less than 0.1 ms to a small call and 0.9 to 2.2 ms to a call that returns 64 KiB of HTML, depending on the clock.
 
 Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB, and for 1 MiB up to about 10 s on this laptop with a low clock, or 2 s with a high one. The worst text found is one that is scanned in all eight readings. With `redact` it takes about twice as long, because the masked payload is scanned again and the limits count for each scan. The [time limit](#time-limit) ends it earlier, and the limit for the expressions ends the worst texts with a denial. Measure it on your machine:
 
