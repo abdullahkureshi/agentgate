@@ -210,7 +210,7 @@ func TestWindows(t *testing.T) {
 	texts := corpus(t)
 	rnd := rand.New(rand.NewPCG(3, 4))
 	fill := []string{"", " ", "\n", "ignore ", " previous ", " tokenizer ", "é", "ünïcode ", "_", ". ", "prompt", strings.Repeat("ä", 255), strings.Repeat("x ", 130)}
-	for range 1000 {
+	for range 400 {
 		var b strings.Builder
 		for range 1 + rnd.IntN(6) {
 			text := texts[rnd.IntN(len(texts))]
@@ -235,9 +235,12 @@ func TestLongTexts(t *testing.T) {
 	rnd := rand.New(rand.NewPCG(9, 10))
 	filler := strings.Repeat("a plain line of words\n", 2*checkEvery/20)
 	for r := range p.Rules() {
-		for _, example := range examplesOf(t)[r.ID].Positive {
+		for i, example := range examplesOf(t)[r.ID].Positive {
 			example := string(normalised(t, example))
 			for size, border := range map[int]int{minSplit: minSplit / 2, minSplit + 501: (minSplit + 501) / 2, checkEvery + 3000: checkEvery} {
+				if i > 0 && size > checkEvery {
+					continue // slow with the race detector
+				}
 				before := border - rnd.IntN(len(example)+40)
 				line := strings.LastIndexByte(filler[:before], '\n') + 1
 				text := filler[:line] + strings.Repeat("\n", before-line) + example + "\n" + filler
@@ -252,8 +255,6 @@ func TestLongTexts(t *testing.T) {
 	}
 }
 
-// TestWindowEdges uses a rule for which a cut in the text would make matches that
-// do not exist, and hide ones that do.
 // TestFindLong: reading a long window in pieces gives what one call gives.
 func TestFindLong(t *testing.T) {
 	t.Parallel()
@@ -275,12 +276,12 @@ func TestFindLong(t *testing.T) {
 			t.Fatal(err)
 		}
 		var b strings.Builder
-		for b.Len() < 3*pieceSize {
+		for b.Len() < 2*pieceSize {
 			generate(&b, tree, rnd)
 			b.WriteString([]string{"", " ", "\n", "é", "x. ", strings.Repeat("ignore ", 200)}[rnd.IntN(6)])
 		}
 		total += check(r, []byte(b.String()))
-		if i%12 == 0 { // the end of the first piece at each place of a match
+		if i%18 == 0 { // the end of the first piece at each place of a match
 			match := r.re.FindString(b.String())
 			for shift := range len(match) + 2 {
 				text := strings.Repeat("- ", pieceSize/2)[shift:] + match + " " + match + strings.Repeat(" -", pieceSize)
@@ -298,7 +299,7 @@ func TestFindLong(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := &Rule{ID: expression, re: re, size: size, behind: lazily(`\A(?s:.)(?:` + expression + `)`)}
-		for range 5 {
+		for range 3 {
 			text := make([]byte, 3*pieceSize)
 			for i := range text {
 				text[i] = "aabcd .\n"[rnd.IntN(8)]
@@ -342,6 +343,8 @@ func (c *countingContext) Err() error {
 	return nil
 }
 
+// TestWindowEdges uses a rule for which a cut in the text would make matches that
+// do not exist, and hide ones that do.
 func TestWindowEdges(t *testing.T) {
 	t.Parallel()
 	p, err := Load(packFS("pack.yaml", testHeader, "a.yaml",

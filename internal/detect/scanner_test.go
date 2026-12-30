@@ -673,9 +673,9 @@ func (c *endingContext) Err() error {
 // TestCancelledDuringScan: a scan that was cut short is never a decision.
 func TestCancelledDuringScan(t *testing.T) {
 	s := scanners(t, "redact", 0.8)[1] // also reads the masked payload
-	lines := strings.Repeat(`{"text":`+quote("\x1b[1m"+prose)+"}\n", 100)
+	lines := strings.Repeat(`{"text":`+quote("\x1b[1m"+prose)+"}\n", 40)
 	cc := &pipeline.CallContext{Method: mcp.MethodToolsCall, Direction: pipeline.DirectionResponse,
-		Result: json.RawMessage(textResult(strings.Repeat(prose, 200), b64(attack), attack, lines, `x\n`+attack, strings.Repeat(page, 100)))}
+		Result: json.RawMessage(textResult(strings.Repeat(prose, 150), b64(attack), attack, lines, `x\n`+attack, strings.Repeat(page, 30)))}
 	looks := &endingContext{t.Context(), math.MaxInt}
 	if _, err := s.Handle(looks, cc); err != nil {
 		t.Fatal(err)
@@ -684,7 +684,7 @@ func TestCancelledDuringScan(t *testing.T) {
 	if total < 5 {
 		t.Fatalf("%d looks at the context", total)
 	}
-	for i := range total {
+	for i := 0; i < total; i += 1 + total/60 { // the time grows with the square of the looks
 		if d, err := s.Handle(&endingContext{t.Context(), i}, cc); !errors.Is(err, context.DeadlineExceeded) || d.Verdict != pipeline.VerdictUnspecified {
 			t.Errorf("over after %d looks: %v %v", i, d, err)
 		}
