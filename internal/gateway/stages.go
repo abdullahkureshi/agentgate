@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/abdullahkureshi/agentgate/internal/config"
+	"github.com/abdullahkureshi/agentgate/internal/detect"
 	"github.com/abdullahkureshi/agentgate/internal/identity"
 	"github.com/abdullahkureshi/agentgate/internal/pipeline"
 	"github.com/abdullahkureshi/agentgate/internal/policy"
@@ -13,11 +14,12 @@ import (
 
 // built says which detectors this version has. An entry becomes true together with
 // its interceptor in detectors.
-var built = struct{ secrets, pii, injection, ml bool }{}
+var built = struct{ secrets, pii, injection, ml bool }{injection: true}
 
 // detectors returns the interceptors of the content scanners that are switched on.
-func detectors(*config.Config, *slog.Logger) ([]pipeline.Interceptor, error) {
-	return nil, nil
+// An error stops the start.
+func detectors(cfg *config.Config, log *slog.Logger) ([]pipeline.Interceptor, error) {
+	return detect.NewScanners(cfg.Detectors.Injection, log)
 }
 
 // stages returns all interceptors in the order in which they run within a stage.
