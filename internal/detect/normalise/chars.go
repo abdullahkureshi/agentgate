@@ -5,6 +5,8 @@ package normalise
 import (
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // class says which steps a text needs.
@@ -94,6 +96,61 @@ func removed(r rune) bool {
 		return r == 0x3164 || (r >= 0xFE00 && r <= 0xFE0F) || r == 0xFEFF || r == 0xFFA0 ||
 			(r >= 0xFFF9 && r <= 0xFFFB) || (r >= 0xE0000 && r <= 0xE0FFF)
 	}
+}
+
+// trait says which steps leave a character alone.
+type trait uint8
+
+const (
+	// traitPlain: NFKC and the removal keep the character as it is, and it does
+	// not combine with what stands before it.
+	traitPlain trait = 1 << iota
+	// traitWide: it is in a block that holds lookalikes.
+	traitWide
+	// traitFinal: it is no white space, no quote and has no other lower case.
+	traitFinal
+)
+
+// traits covers the scripts of two bytes and the common punctuation. Characters
+// outside it take the general path.
+var traits = func() (t [0x3000]trait) {
+	for i := range t {
+		r := rune(i)
+		if r < utf8.RuneSelf {
+			if classes[i]&classControl == 0 {
+				t[i] = traitPlain
+			}
+			continue // the last step has a table of its own for ASCII
+		}
+		s := string(r)
+		if !removed(r) && norm.NFKC.IsNormalString(s) && norm.NFKC.PropertiesString(s).BoundaryBefore() {
+			t[i] = traitPlain
+		}
+		if mayLookLatin(r) {
+			t[i] |= traitWide
+		}
+		if !unicode.IsSpace(r) && plainQuote(r) == r && unicode.ToLower(r) == r {
+			t[i] |= traitFinal
+		}
+	}
+	return t
+}()
+
+// traitsAt returns the traits of the character at b[i], which is valid UTF-8,
+// and its size. It returns 0 for a character outside the table.
+func traitsAt(b []byte, i int) (t trait, size int) {
+	c := rune(b[i])
+	switch {
+	case c < utf8.RuneSelf:
+		return traits[c], 1
+	case c < 0xE0:
+		return traits[c&0x1F<<6|rune(b[i+1])&0x3F], 2
+	case c < 0xE3:
+		return traits[c&0x0F<<12|rune(b[i+1])&0x3F<<6|rune(b[i+2])&0x3F], 3
+	case c < 0xF0:
+		return 0, 3
+	}
+	return 0, 4
 }
 
 // tagLetter returns the ASCII character that a Unicode tag character stands for.

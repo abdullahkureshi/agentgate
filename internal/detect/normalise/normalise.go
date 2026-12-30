@@ -257,30 +257,63 @@ func (n *Normaliser) clean(text []byte, f class) ([]byte, class, error) {
 	out := *b
 	var segment [128]byte
 	for len(text) > 0 {
-		span := len(text)
-		if f&classWide != 0 {
-			span = norm.NFKC.QuickSpan(text)
-		}
-		if span > 0 {
-			out = n.appendVisible(out, text[:span])
-			text = text[span:]
-		} else {
-			end := norm.NFKC.NextBoundary(text, true)
-			out = n.appendVisible(out, norm.NFKC.Append(segment[:0], text[:end]...))
-			text = text[end:]
-			span = end
-		}
-		if len(out) > limit {
-			*b = out
-			return nil, 0, ErrTooLarge
-		}
-		if err := n.work(span); err != nil {
+		plain, end := n.spans(text)
+		out = append(out, text[:plain]...)
+		if err := n.work(plain); err != nil {
 			*b = out
 			return nil, 0, err
+		}
+		other := text[plain:end]
+		text = text[end:]
+		for len(other) > 0 {
+			span := norm.NFKC.QuickSpan(other)
+			if span > 0 {
+				out = n.appendVisible(out, other[:span])
+			} else {
+				span = norm.NFKC.NextBoundary(other, true)
+				out = n.appendVisible(out, norm.NFKC.Append(segment[:0], other[:span]...))
+			}
+			other = other[span:]
+			if len(out) > limit {
+				*b = out
+				return nil, 0, ErrTooLarge
+			}
+			if err := n.work(span); err != nil {
+				*b = out
+				return nil, 0, err
+			}
 		}
 	}
 	*b = out
 	return out, classify(out), nil
+}
+
+// spans splits the start of text: text[:plain] stays as it is, and text[plain:end]
+// has to be normalised. A plain character never combines with what stands before
+// it, so the parts can be handled one by one.
+func (n *Normaliser) spans(text []byte) (plain, end int) {
+	last := 0 // start of the last plain character
+	for plain < len(text) {
+		t, size := traitsAt(text, plain)
+		if t&traitPlain == 0 {
+			break
+		}
+		n.wide = n.wide || t&traitWide != 0
+		last = plain
+		plain += size
+	}
+	if plain == len(text) {
+		return plain, plain
+	}
+	end = plain
+	for end < len(text) {
+		t, size := traitsAt(text, end)
+		if t&traitPlain != 0 {
+			break
+		}
+		end += size
+	}
+	return last, end // the next character can change the last one, as in e and U+0301
 }
 
 // appendVisible appends the characters of b that are kept.
@@ -396,6 +429,12 @@ func appendFinal(dst, text []byte) []byte {
 				continue
 			}
 		} else {
+			var t trait
+			if t, size = traitsAt(text, i); t&traitFinal != 0 {
+				dst = append(dst, text[i:i+size]...)
+				i += size
+				continue
+			}
 			r, size = utf8.DecodeRune(text[i:])
 			if !unicode.IsSpace(r) {
 				dst = utf8.AppendRune(dst, toLower(plainQuote(r)))

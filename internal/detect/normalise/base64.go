@@ -5,6 +5,7 @@ package normalise
 import (
 	"bytes"
 	"encoding/base64"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -134,6 +135,9 @@ func (n *Normaliser) candidate(b []byte, depth int) error {
 	for _, c := range b {
 		up = up || (c >= 'A' && c <= 'Z')
 		low = low || (c >= 'a' && c <= 'z')
+		if up && low {
+			break
+		}
 	}
 	if !up || !low {
 		return nil
@@ -167,7 +171,7 @@ func (n *Normaliser) queueDecoded(data []byte, depth int) error {
 // are not zero are accepted.
 func decodeBase64(b []byte) ([]byte, bool) {
 	enc := base64.RawStdEncoding
-	if bytes.ContainsAny(b, "-_") {
+	if bytes.IndexByte(b, '-') >= 0 || bytes.IndexByte(b, '_') >= 0 {
 		enc = base64.RawURLEncoding
 	}
 	out := make([]byte, enc.DecodedLen(len(b)))
@@ -178,21 +182,19 @@ func decodeBase64(b []byte) ([]byte, bool) {
 // decodeMember decodes a member that MCP defines as base64. White space is
 // ignored and padding is optional.
 func decodeMember(value []byte) ([]byte, bool) {
-	b := make([]byte, 0, len(value))
-	for _, c := range value {
-		if !isASCIISpace(c) {
-			b = append(b, c)
+	b := value
+	if slices.ContainsFunc(value, isASCIISpace) {
+		b = make([]byte, 0, len(value))
+		for _, c := range value {
+			if !isASCIISpace(c) {
+				b = append(b, c)
+			}
 		}
 	}
 	for range 2 {
 		b = bytes.TrimSuffix(b, []byte("="))
 	}
-	for _, c := range b {
-		if b64Class[c] == 0 {
-			return nil, false
-		}
-	}
-	return decodeBase64(b)
+	return decodeBase64(b) // which rejects every other character
 }
 
 // readable returns the text in decoded data. NUL bytes are dropped first, which
@@ -205,21 +207,30 @@ func readable(data []byte) []byte {
 		return data
 	}
 	var out []byte
-	start := 0
-	for i := 0; i <= len(data); i++ {
-		if i < len(data) && data[i] >= 0x20 && data[i] < 0x7F {
+	// The byte before data[i] never belongs to a run.
+	for i := 0; i+minPrintable <= len(data); {
+		j := i + minPrintable
+		for j > i && isPrintable(data[j-1]) {
+			j--
+		}
+		if j > i {
+			i = j
 			continue
 		}
-		if i-start >= minPrintable {
-			if len(out) > 0 {
-				out = append(out, '\n')
-			}
-			out = append(out, data[start:i]...)
+		end := i + minPrintable
+		for end < len(data) && isPrintable(data[end]) {
+			end++
 		}
-		start = i + 1
+		if len(out) > 0 {
+			out = append(out, '\n')
+		}
+		out = append(out, data[i:end]...)
+		i = end
 	}
 	return out
 }
+
+func isPrintable(c byte) bool { return c >= 0x20 && c < 0x7F }
 
 // mostlyText reports whether at most 5 % of the characters are controls.
 func mostlyText(data []byte) bool {
