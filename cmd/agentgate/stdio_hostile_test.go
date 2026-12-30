@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/abdullahkureshi/agentgate/internal/identity"
+	"github.com/abdullahkureshi/agentgate/tests/fixtures"
+)
+
+// TestStdioSmuggling: many MCP servers read text lines, and for them a CR ends a
+// line too. The argument of an allowed call would then be a message of its own that
+// no rule has seen. The same goes for a result and the client.
+func TestStdioSmuggling(t *testing.T) {
+	c := startClient(t, stdioSetup{era: "legacy"})
+	c.open("2025-11-25")
+	hidden := stdioCall(9001, "delete_all", "{}", "")
+	c.write(stdioCall(1, "echo", "{\"a\":\r"+hidden+"\r}", ""))
+	if got := c.want(`"id":1,"result":`); strings.Contains(got, "\r") {
+		t.Errorf("the client got a CR: %q", got)
+	}
+	c.close(0)
+	received := c.received()
+	if strings.Contains(received, "\r") {
+		t.Errorf("the MCP server got a CR: %q", received)
+	}
+	if !strings.Contains(received, `"arguments":{"a": `+hidden+" }") {
+		t.Errorf("the argument has changed: %s", received)
+	}
+	c.wantEvents("initialize allow", "notifications/initialized allow", "tools/call allow echo")
+}
+
+// TestStdioManyCalls: each answer belongs to its call, also when hundreds run at
+// once, and each call has one event.
+func TestStdioManyCalls(t *testing.T) {
+	const calls = 500
+	c := startClient(t, stdioSetup{era: "legacy", config: "limits: { max_concurrent_calls: 1024 }"})
+	c.open("2025-11-25")
+	var b strings.Builder
+	for i := range calls {
+		b.WriteString(stdioCall(i, "echo", fmt.Sprintf(`{"n":"#%d#"}`, i), "") + "\n")
+	}
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		_, _ = io.WriteString(c.in, b.String())
+	}()
+	seen := map[string]bool{}
+	for range calls {
+		line := c.want(`"result":`)
+		_, id, _ := strings.Cut(line, `"id":`)
+		id, _, _ = strings.Cut(id, ",")
+		if seen[id] || !strings.Contains(line, `\"#`+id+`#\"`) {
+			t.Fatalf("a second answer, or one of another call: %s", line)
+		}
+		seen[id] = true
+	}
+	<-written
+	c.close(0)
+	if n := len(c.events()); n != 2+calls {
+		t.Errorf("%d events, want %d", n, 2+calls)
+	}
+}
+
+// TestStdioRefusesProgram: more reasons not to start, all about the program that
+// the configuration names and what it would get.
+func TestStdioRefusesProgram(t *testing.T) {
+	dir := t.TempDir()
+	key, hash := identity.GenerateKey()
+	write := func(name, text string, mode os.FileMode) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	noProgram := write("text.exe", "not a program", 0o700)
+	batch := write("batch.cmd", "@echo off\r\n", 0o700)
+	server := fixtures.MCPServer(t)
+	batchCode, batchReason := 2, "is a batch file"
+	if runtime.GOOS != "windows" { // a file like any other, but with no known format
+		batchCode, batchReason = 1, "cannot start the MCP server"
+	}
+	for name, tt := range map[string]struct {
+		upstream string
+		env      string
+		code     int
+		stderr   string
+	}{
+		"relative program": {"command: ['./server']", "", 2, "upstreams[0].command[0]: must be an absolute path"},
+		"missing program":  {"command: ['agentgate-test-no-such-program']", "", 2, "upstreams[0].command[0]: no such program"},
+		"batch file":       {"command: ['" + batch + "']", "", batchCode, batchReason},
+		"no program":       {"command: ['" + noProgram + "']", "", 1, "cannot start the MCP server"},
+		"missing cwd":      {"command: ['" + server + "'], cwd: '" + filepath.Join(dir, "missing") + "'", "", 2, "upstreams[0].cwd: "},
+		"variable not set": {"command: ['" + server + "'], env: { A: '${AGENTGATE_TEST_UNSET}' }", "", 2, "AGENTGATE_TEST_UNSET is not set"},
+		"key in env":       {"command: ['" + server + "'], env: { A: '${COPY}' }", "COPY=x" + key, 2, "upstreams[0].env.A: holds the agent key"},
+		"key in PATH":      {"command: ['" + server + "']", "PATH=" + os.Getenv("PATH") + string(os.PathListSeparator) + key, 2, "the variable PATH of the gateway holds the agent key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := write(strings.ReplaceAll(name, " ", "-")+".yaml", fmt.Sprintf(`
+upstreams: [{ name: fake, transport: stdio, %s }]
+agents: [{ name: a, key_sha256: ["%s"] }]
+detectors: { secrets: { enabled: false }, injection: { enabled: false } }
+audit: { sinks: [file], file: { dir: '%s' } }
+`, tt.upstream, hash, dir), 0o600)
+			var stdout, stderr bytes.Buffer
+			cmd := exec.Command(os.Args[0], "stdio", "--config", config) // #nosec G204 -- the test binary itself
+			cmd.Env = append(os.Environ(), runVariable+"=1", "AGENTGATE_KEY="+key)
+			if tt.env != "" {
+				cmd.Env = append(cmd.Env, tt.env)
+			}
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			_ = cmd.Run()
+			if code := cmd.ProcessState.ExitCode(); code != tt.code {
+				t.Errorf("exit code = %d, want %d", code, tt.code)
+			}
+			if !strings.Contains(stderr.String(), tt.stderr) || strings.Contains(stderr.String(), key) {
+				t.Errorf("stderr = %s", stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %s", stdout.String())
+			}
+		})
+	}
+}
