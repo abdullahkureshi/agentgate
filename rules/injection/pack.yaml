@@ -4,7 +4,7 @@
 # format. All rules in this directory were written for this project.
 schema: 1
 pack: agentgate-injection
-version: 1.1.0
+version: 1.1.1
 
 # <name> in a pattern stands for the fragment. <g40> is built in: up to 40
 # characters that stay in the sentence.
