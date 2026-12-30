@@ -353,3 +353,16 @@ func TestProcessGatewayKilled(t *testing.T) {
 	}
 	alive.WaitEnded(processes)
 }
+
+// TestProcessBrokenEnds: a server that ended the connection itself, or that writes
+// garbage, does not get the long waits for a clean end.
+func TestProcessBrokenEnds(t *testing.T) {
+	p := startProcess(t, "garbage", nil)
+	p.times = stopTimes{input: hour, inputHurry: time.Millisecond, term: hour, termHurry: time.Millisecond, kill: hour}
+	if _, err := p.Call(context.Background(), toolRequest(1, "echo")); !errors.Is(err, errEnded) {
+		t.Errorf("Call = %v", err)
+	}
+	receive(t, "Done", p.Done())
+	p.stop(nil)
+	p.alive.WaitEnded(1)
+}
