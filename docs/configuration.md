@@ -34,7 +34,7 @@ Problems are found in two passes. The first checks YAML syntax, the schema (stru
 | Setting | On `agentgate stdio` |
 | --- | --- |
 | `detectors.*` with `enabled: true` and `required: true` | Refused. `secrets` and `injection` are on by default, so switch them off explicitly |
-| `detectors.pii` and `detectors.ml` with `required: false` | A warning in the log; nothing is checked |
+| `detectors.*` with `enabled: true` and `required: false` | It starts with a warning in the log, and **this detector checks nothing** |
 | `policy`, `approvals`, `limits.default`, `limits.per_agent`, `limits.per_tool`, and `pin_file` of the chosen upstream | Refused |
 | `audit.sinks` with `stdout` | Refused: standard output carries MCP messages |
 | `audit.sinks` with `otlp` or `syslog` | Refused |

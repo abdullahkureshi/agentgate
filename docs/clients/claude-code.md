@@ -54,7 +54,7 @@ One gateway runs one MCP server. For three servers, add three entries with diffe
 
 ### The key in a file
 
-Without a variable, use `--key-file <path>` and leave out `env`. The file holds only the key. On Unix it must have the mode `0600`.
+Without a variable, use `--key-file <path>` and leave out `env`. The file holds only the key. On Unix it must have the mode `0600`. On Windows, AgentGate cannot check who may read the file, so keep it in your own profile directory (`%USERPROFILE%`).
 
 ## Windows
 
@@ -113,6 +113,7 @@ Good to know:
 - **It runs in the directory of `gateway.yaml`**, not in your project. Set `upstreams[].cwd` to change that.
 - **Audit files stay.** Each start makes a new file in `audit.file.dir`, and the gateway never deletes one.
 - **Calls end after `request_timeout_seconds`**, 60 by default, also when the server reports progress.
+- **Closing the input ends the calls.** A script that writes requests into `agentgate stdio` has to keep the input open until it has read the answers. When the input ends, running calls have 100 ms and then get `request cancelled`.
 
 ## What this does not protect
 

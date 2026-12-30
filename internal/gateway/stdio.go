@@ -48,7 +48,9 @@ type StdioOptions struct {
 
 // RunStdio is a gateway for one client on stdin and stdout and one MCP server that
 // it runs as a child process. It returns nil when the client closed stdin or ctx
-// ended, and no process is left then. It never starts the server a second time.
+// ended. The server has ended then, with everything that it started; on Unix, a
+// process that made its own session gets away (ADR-006). RunStdio never starts the
+// server a second time.
 //
 // A *config.ValidationError or a *SetupError means that the user has to change
 // something. No error holds a secret. Nothing is written to Stdout before the
