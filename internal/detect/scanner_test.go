@@ -601,6 +601,17 @@ func TestCancelledDuringScan(t *testing.T) {
 	}
 }
 
+// TestDataBeforeOtherMembers: the value of data is scanned last, after other
+// members with escapes have been decoded.
+func TestDataBeforeOtherMembers(t *testing.T) {
+	escaped := mapRunes(attack, format(`\u%04x`))
+	r := call{result: `{"content":[{"data":"` + escaped + `","type":"other","x":"` + strings.Repeat(`\n`, 200) + `"}]}`}.run(t)
+	r.wantFound(t)
+	if len(r.cc.Detections) == 0 || r.cc.Detections[0].Span.Pointer != "/content/0/data" {
+		t.Errorf("detections = %+v", r.cc.Detections)
+	}
+}
+
 // TestParallel also shows that no call sees the buffers of another one.
 func TestParallel(t *testing.T) {
 	s := scanners(t, "deny", 0.8)[1]
@@ -628,11 +639,22 @@ func TestParallel(t *testing.T) {
 	wg.Wait()
 }
 
-func TestAppendUnescaped(t *testing.T) {
-	for _, s := range []string{`""`, `"a"`, `"\"\\\/\b\f\n\r\tx"`, `"\u0041\u00e9\u20AC\uD83D\uDE00z"`, `"a\\u0041"`} {
+func TestAppendUnquoted(t *testing.T) {
+	values := []string{`""`, `"a"`, `"\"\\\/\b\f\n\r\tx"`, `"\u0041\u00e9\u20AC\uD83D\uDE00z"`, `"a\\u0041"`}
+	// An escape and the end on both sides of the length at which the copy changes.
+	for _, escape := range []string{``, `\"`, `\\`, `\n`, `\u0022`, `\uD83D\uDE00`} {
+		for before := range 2*shortRun + 2 {
+			for after := range 2*shortRun + 2 {
+				one := strings.Repeat("a", before) + escape + strings.Repeat("\u00e9", after)
+				values = append(values, `"`+one+`"`, `"`+one+one+`"`)
+			}
+		}
+	}
+	for _, s := range values {
 		want, ok := jsonrpc.UnquoteString([]byte(s))
-		if got := string(appendUnescaped(nil, []byte(s[1:len(s)-1]))); !ok || got != want {
-			t.Errorf("%s = %q, want %q", s, got, want)
+		got, size := appendUnquoted([]byte("before"), []byte(s[1:]+`,"next":"\"x"}`))
+		if !ok || string(got) != "before"+want || size != len(s)-1 {
+			t.Fatalf("%s = %q (%d bytes), want %q", s, got, size, want)
 		}
 	}
 }

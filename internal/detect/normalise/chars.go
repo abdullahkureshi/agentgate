@@ -39,6 +39,10 @@ var classes = func() (t [256]class) {
 
 func classify(b []byte) class {
 	var f class
+	for ; len(b) >= 8; b = b[8:] {
+		f |= classes[b[0]] | classes[b[1]] | classes[b[2]] | classes[b[3]] |
+			classes[b[4]] | classes[b[5]] | classes[b[6]] | classes[b[7]]
+	}
 	for _, c := range b {
 		f |= classes[c]
 	}

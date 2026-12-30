@@ -119,19 +119,26 @@ func (s *scan) payload(ctx context.Context, raw []byte, sub subject) error {
 // value scans one string value or member name. base64 is for a member that MCP
 // defines as base64.
 func (s *scan) value(t token, decoded []byte, base64 bool) error {
-	add := s.normaliser.Append
-	if base64 {
-		add = s.normaliser.AppendBase64
-	}
 	var err error
-	if s.text, err = add(s.text[:0], decoded); err != nil {
+	if base64 {
+		s.text, err = s.normaliser.AppendBase64(s.text[:0], decoded)
+	} else {
+		s.text, err = s.normaliser.Append(s.text[:0], decoded)
+	}
+	if err != nil {
 		return err
 	}
-	one := [1]part{{end: len(s.text), token: t, block: -1}}
-	if err := s.match(s.text, false, one[:]); err != nil {
+	matches, err := s.matcher.Scan(signature.Text{Text: s.text, Scope: s.sub.scope})
+	if err != nil {
 		return err
 	}
-	return s.hidden(one[0])
+	// Most payloads have thousands of short strings without either.
+	if len(matches) == 0 && !s.normaliser.Pending() {
+		return nil
+	}
+	p := part{end: len(s.text), token: t, block: -1}
+	s.record(matches, []part{p})
+	return s.hidden(p)
 }
 
 // contentText adds the text of a content block to the text of all blocks.
@@ -173,8 +180,16 @@ func (s *scan) hidden(p part) error {
 // order and without overlap.
 func (s *scan) match(text []byte, hidden bool, parts []part) error {
 	matches, err := s.matcher.Scan(signature.Text{Text: text, Scope: s.sub.scope, Hidden: hidden})
-	if err != nil || len(matches) == 0 {
-		return err
+	if err == nil {
+		s.record(matches, parts)
+	}
+	return err
+}
+
+// record keeps the matches of one unit.
+func (s *scan) record(matches []signature.Match, parts []part) {
+	if len(matches) == 0 {
+		return
 	}
 	unit := 0
 	for _, m := range matches {
@@ -203,7 +218,6 @@ func (s *scan) match(text []byte, hidden bool, parts []part) error {
 			}
 		}
 	}
-	return nil
 }
 
 // found keeps the best match of each rule in each place.

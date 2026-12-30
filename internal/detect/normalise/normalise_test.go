@@ -397,7 +397,7 @@ func TestReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.Release(64)
-	for _, b := range [][]byte{n.scratch[0], n.scratch[1], n.joined, n.view, n.tags} {
+	for _, b := range [][]byte{n.scratch[0], n.scratch[1], n.joined, n.data, n.view, n.tags} {
 		if cap(b) > 64 {
 			t.Errorf("kept a buffer of %d bytes", cap(b))
 		}

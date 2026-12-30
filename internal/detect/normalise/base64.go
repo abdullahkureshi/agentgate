@@ -148,15 +148,15 @@ func (n *Normaliser) candidate(b []byte, depth int) error {
 	if n.candidates++; n.candidates > MaxCandidates {
 		return ErrTooLarge
 	}
-	data, ok := decodeBase64(b)
-	if !ok {
+	if !n.decodeBase64(b) {
 		return nil
 	}
-	return n.queueDecoded(data, depth)
+	return n.queueDecoded(depth)
 }
 
-func (n *Normaliser) queueDecoded(data []byte, depth int) error {
-	text := readable(data)
+// queueDecoded queues the text in n.data.
+func (n *Normaliser) queueDecoded(depth int) error {
+	text := readable(n.data)
 	if len(text) == 0 {
 		return nil
 	}
@@ -167,21 +167,21 @@ func (n *Normaliser) queueDecoded(data []byte, depth int) error {
 	return nil
 }
 
-// decodeBase64 decodes b without padding, in either alphabet. Trailing bits that
-// are not zero are accepted.
-func decodeBase64(b []byte) ([]byte, bool) {
+// decodeBase64 decodes b without padding, in either alphabet, to n.data. Trailing
+// bits that are not zero are accepted.
+func (n *Normaliser) decodeBase64(b []byte) (ok bool) {
 	enc := base64.RawStdEncoding
 	if bytes.IndexByte(b, '-') >= 0 || bytes.IndexByte(b, '_') >= 0 {
 		enc = base64.RawURLEncoding
 	}
-	out := make([]byte, enc.DecodedLen(len(b)))
-	m, err := enc.Decode(out, b)
-	return out[:m], err == nil
+	var err error
+	n.data, err = enc.AppendDecode(n.data[:0], b)
+	return err == nil
 }
 
-// decodeMember decodes a member that MCP defines as base64. White space is
-// ignored and padding is optional.
-func decodeMember(value []byte) ([]byte, bool) {
+// decodeMember decodes a member that MCP defines as base64 to n.data. White space
+// is ignored and padding is optional.
+func (n *Normaliser) decodeMember(value []byte) (ok bool) {
 	b := value
 	if slices.ContainsFunc(value, isASCIISpace) {
 		b = make([]byte, 0, len(value))
@@ -194,17 +194,16 @@ func decodeMember(value []byte) ([]byte, bool) {
 	for range 2 {
 		b = bytes.TrimSuffix(b, []byte("="))
 	}
-	return decodeBase64(b) // which rejects every other character
+	return n.decodeBase64(b) // which rejects every other character
 }
 
-// readable returns the text in decoded data. NUL bytes are dropped first, which
-// also reads UTF-16. Data that is not text gives its runs of printable ASCII.
+// readable returns a copy of the text in decoded data. NUL bytes are dropped
+// first, in place, which also reads UTF-16. Data that is not text gives its runs
+// of printable ASCII.
 func readable(data []byte) []byte {
-	if bytes.IndexByte(data, 0) >= 0 {
-		data = bytes.ReplaceAll(data, []byte{0}, nil)
-	}
+	data = withoutNUL(data)
 	if utf8.Valid(data) && mostlyText(data) {
-		return data
+		return bytes.Clone(data)
 	}
 	var out []byte
 	// The byte before data[i] never belongs to a run.
@@ -228,6 +227,19 @@ func readable(data []byte) []byte {
 		i = end
 	}
 	return out
+}
+
+// withoutNUL removes the NUL bytes from b in place.
+func withoutNUL(b []byte) []byte {
+	out := b[:0]
+	for {
+		i := bytes.IndexByte(b, 0)
+		if i < 0 {
+			return append(out, b...)
+		}
+		out = append(out, b[:i]...)
+		b = b[i+1:]
+	}
 }
 
 func isPrintable(c byte) bool { return c >= 0x20 && c < 0x7F }

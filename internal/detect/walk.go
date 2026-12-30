@@ -29,8 +29,10 @@ func (s *scan) walk() error {
 	return s.node()
 }
 
+// space skips white space, the only bytes up to ' ' between the tokens of valid
+// JSON.
 func (s *scan) space() {
-	for s.pos < len(s.raw) && (s.raw[s.pos] == ' ' || s.raw[s.pos] == '\n' || s.raw[s.pos] == '\t' || s.raw[s.pos] == '\r') {
+	for s.pos < len(s.raw) && s.raw[s.pos] <= ' ' {
 		s.pos++
 	}
 }
@@ -50,12 +52,11 @@ func (s *scan) node() error {
 		}
 		return s.stringValue(t, decoded)
 	}
-	for ; s.pos < len(s.raw); s.pos++ { // a number, true, false or null
-		switch s.raw[s.pos] {
-		case ',', ']', '}', ' ', '\t', '\r', '\n':
-			return nil
-		}
+	i := s.pos // a number, true, false or null
+	for i < len(s.raw) && s.raw[i] > ' ' && s.raw[i] != ',' && s.raw[i] != ']' && s.raw[i] != '}' {
+		i++
 	}
+	s.pos = i
 	return nil
 }
 
@@ -121,7 +122,10 @@ func (s *scan) object() error {
 		}
 		switch string(name) {
 		case "data":
-			data, dataValue, dataStep = v, bytes.Clone(decoded), s.path[level]
+			if v.size != v.end-v.start-2 {
+				decoded = bytes.Clone(decoded) // it is in s.decoded
+			}
+			data, dataValue, dataStep = v, decoded, s.path[level]
 			return nil
 		case "type":
 			kind = string(decoded)
@@ -142,64 +146,79 @@ func (s *scan) token() (token, []byte, error) {
 	if s.strings++; s.strings > s.engine.strings {
 		return token{}, nil, errTooLarge
 	}
-	t := token{start: s.pos}
-	end := t.start + 1 + bytes.IndexByte(s.raw[t.start+1:], '"')
-	if bytes.IndexByte(s.raw[t.start+1:end], '\\') < 0 {
-		t.end, t.size = end+1, end-t.start-1
-		s.pos = t.end
-		return t, s.raw[t.start+1 : end], nil
+	start := s.pos
+	text := s.raw[start+1:]
+	if n := plainLength(text); n >= 0 {
+		s.pos = start + n + 2
+		return token{start: start, end: s.pos, size: n}, text[:n], nil
 	}
-	for i := t.start + 1; ; i++ {
-		switch s.raw[i] {
-		case '\\':
-			i++
-			continue
-		case '"':
-		default:
-			continue
-		}
-		t.end = i + 1
-		break
-	}
-	s.pos = t.end
-	s.decoded = appendUnescaped(s.decoded[:0], s.raw[t.start+1:t.end-1])
-	t.size = len(s.decoded)
-	return t, s.decoded, nil
+	var n int
+	s.decoded, n = appendUnquoted(s.decoded[:0], text)
+	s.pos = start + 1 + n
+	return token{start: start, end: s.pos, size: len(s.decoded)}, s.decoded, nil
 }
 
-// appendUnescaped decodes the inside of a valid JSON string. jsonrpc.UnquoteString
-// does the same, but checks the string again.
-func appendUnescaped(dst, src []byte) []byte {
-	for {
-		i := bytes.IndexByte(src, '\\')
-		if i < 0 {
-			return append(dst, src...)
+// plainLength returns the length of the valid JSON string that starts at text,
+// behind its first quote, or -1 when it has an escape.
+func plainLength(text []byte) int {
+	for i := range shortRun {
+		switch text[i] {
+		case '"':
+			return i
+		case '\\':
+			return -1
 		}
-		dst = append(dst, src[:i]...)
-		c := src[i+1]
-		src = src[i+2:]
-		switch c {
-		case 'b':
-			c = '\b'
-		case 'f':
-			c = '\f'
-		case 'n':
-			c = '\n'
-		case 'r':
-			c = '\r'
-		case 't':
-			c = '\t'
-		case 'u':
-			r := hex4(src)
-			src = src[4:]
-			if utf16.IsSurrogate(r) { // the other half follows as \uXXXX
-				r = utf16.DecodeRune(r, hex4(src[2:]))
-				src = src[6:]
+	}
+	n := bytes.IndexByte(text, '"')
+	if bytes.IndexByte(text[:n], '\\') >= 0 {
+		return -1
+	}
+	return n
+}
+
+// shortRun is the length up to which a loop is faster than a call.
+const shortRun = 16
+
+// unescaped maps the letter of a short escape to its character.
+var unescaped = [256]byte{'"': '"', '\\': '\\', '/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
+
+// appendUnquoted decodes a valid JSON string that starts at src, behind its first
+// quote, and returns the length of the string with the quote that ends it.
+// jsonrpc.UnquoteString does the same, but checks the string again.
+func appendUnquoted(dst, src []byte) (out []byte, size int) {
+	quote := 0 // no quote is between i and here
+	for i := 0; ; {
+		// JSON inside a string has an escape every few characters.
+		for stop := i + shortRun; i < stop && src[i] != '"' && src[i] != '\\'; i++ {
+			dst = append(dst, src[i])
+		}
+		if src[i] != '"' && src[i] != '\\' {
+			if quote < i {
+				quote = i + bytes.IndexByte(src[i:], '"')
 			}
-			dst = utf8.AppendRune(dst, r)
+			n := bytes.IndexByte(src[i:quote], '\\')
+			if n < 0 {
+				n = quote - i
+			}
+			dst = append(dst, src[i:i+n]...)
+			i += n
+		}
+		if src[i] == '"' {
+			return dst, i + 1
+		}
+		c := src[i+1]
+		i += 2
+		if c != 'u' {
+			dst = append(dst, unescaped[c])
 			continue
 		}
-		dst = append(dst, c)
+		r := hex4(src[i:])
+		i += 4
+		if utf16.IsSurrogate(r) { // the other half follows as \uXXXX
+			r = utf16.DecodeRune(r, hex4(src[i+2:]))
+			i += 6
+		}
+		dst = utf8.AppendRune(dst, r)
 	}
 }
 

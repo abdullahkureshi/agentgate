@@ -66,6 +66,7 @@ type Normaliser struct {
 	scratch [2][]byte // the steps write to these in turn
 	turn    int
 	joined  []byte // lines of a base64 run
+	data    []byte // decoded from base64
 	view    []byte // text of the last View
 	tags    []byte // tag characters of the current view
 	wide    bool   // the current view has letters that may look Latin
@@ -83,7 +84,7 @@ func (n *Normaliser) Reset(ctx context.Context) {
 func (n *Normaliser) Release(maxBuffer int) {
 	n.ctx = nil
 	n.dropQueue()
-	for _, b := range []*[]byte{&n.scratch[0], &n.scratch[1], &n.joined, &n.view, &n.tags} {
+	for _, b := range []*[]byte{&n.scratch[0], &n.scratch[1], &n.joined, &n.data, &n.view, &n.tags} {
 		if cap(*b) > maxBuffer {
 			*b = nil
 		}
@@ -108,15 +109,17 @@ func (n *Normaliser) AppendBase64(dst, value []byte) ([]byte, error) {
 	if n.candidates++; n.candidates > MaxCandidates {
 		return dst, ErrTooLarge
 	}
-	data, ok := decodeMember(value)
-	if !ok {
+	if !n.decodeMember(value) {
 		return dst, ErrUnprocessable
 	}
-	if err := n.queueDecoded(data, 0); err != nil {
+	if err := n.queueDecoded(0); err != nil {
 		return dst, err
 	}
 	return n.process(dst, value, 0, false)
 }
+
+// Pending reports whether Next has a view or an error to return.
+func (n *Normaliser) Pending() bool { return n.next < len(n.queue) }
 
 // Next returns the next hidden view of the values appended so far. ok is false
 // when there is none.
@@ -157,46 +160,19 @@ func (n *Normaliser) process(dst, text []byte, depth int, search bool) ([]byte, 
 	if err := n.work(len(text)); err != nil {
 		return dst, err
 	}
-	f := classify(text)
-	if f&classWide != 0 && !utf8.Valid(text) {
-		return dst, ErrUnprocessable
-	}
 	n.tags, n.wide = n.tags[:0], false
-
-	// NFKC can put quotes into the text that break the JSON, so look before it.
-	unescaped := false
-	if f&classBackslash != 0 && isJSON(text) {
-		text, unescaped = n.unescapeJSON(text), true
-		f = classify(text)
-	}
-	text, f, err := n.clean(text, f)
-	if err != nil {
-		return dst, err
-	}
-	if !unescaped && f&classBackslash != 0 && isJSON(text) {
-		text = n.unescapeJSON(text)
-		if text, f, err = n.clean(text, classify(text)); err != nil {
+	f := classify(text)
+	if f != 0 { // most strings need none of the steps
+		var err error
+		if text, f, err = n.decode(text, f); err != nil {
 			return dst, err
 		}
 	}
-	for pass := 0; f&(classAmp|classPercent) != 0; pass++ {
-		next, changed := n.decodeOnce(text, f)
-		if !changed {
-			break
-		}
-		if pass == MaxPasses {
-			return dst, ErrTooLarge
-		}
-		if text, f, err = n.clean(next, classify(next)); err != nil {
-			return dst, err
-		}
-	}
-
 	if len(n.tags) > 0 {
 		// A tag character takes at least four bytes, so tags inside tags end.
 		n.queue = append(n.queue, pending{text: append([]byte(nil), n.tags...), kind: Tags, depth: depth})
 	}
-	if search {
+	if search && len(text) >= minCandidate {
 		if err := n.findBase64(text, depth); err != nil {
 			return dst, err
 		}
@@ -214,6 +190,42 @@ func (n *Normaliser) process(dst, text []byte, depth int, search bool) ([]byte, 
 		return dst, ErrTooLarge
 	}
 	return dst, n.work(len(text))
+}
+
+// decode cleans text and decodes what is encoded in place.
+func (n *Normaliser) decode(text []byte, f class) ([]byte, class, error) {
+	if f&classWide != 0 && !utf8.Valid(text) {
+		return nil, 0, ErrUnprocessable
+	}
+	// NFKC can put quotes into the text that break the JSON, so look before it.
+	unescaped := false
+	if f&classBackslash != 0 && isJSON(text) {
+		text, unescaped = n.unescapeJSON(text), true
+		f = classify(text)
+	}
+	text, f, err := n.clean(text, f)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !unescaped && f&classBackslash != 0 && isJSON(text) {
+		text = n.unescapeJSON(text)
+		if text, f, err = n.clean(text, classify(text)); err != nil {
+			return nil, 0, err
+		}
+	}
+	for pass := 0; f&(classAmp|classPercent) != 0; pass++ {
+		next, changed := n.decodeOnce(text, f)
+		if !changed {
+			break
+		}
+		if pass == MaxPasses {
+			return nil, 0, ErrTooLarge
+		}
+		if text, f, err = n.clean(next, classify(next)); err != nil {
+			return nil, 0, err
+		}
+	}
+	return text, f, nil
 }
 
 func (n *Normaliser) unescapeJSON(text []byte) []byte {
@@ -294,6 +306,11 @@ func (n *Normaliser) clean(text []byte, f class) ([]byte, class, error) {
 func (n *Normaliser) spans(text []byte) (plain, end int) {
 	last := 0 // start of the last plain character
 	for plain < len(text) {
+		if c := text[plain]; c < utf8.RuneSelf && traits[c] != 0 { // the usual case, without a call
+			last = plain
+			plain++
+			continue
+		}
 		t, size := traitsAt(text, plain)
 		if t&traitPlain == 0 {
 			break
@@ -431,7 +448,11 @@ func appendFinal(dst, text []byte) []byte {
 		} else {
 			var t trait
 			if t, size = traitsAt(text, i); t&traitFinal != 0 {
-				dst = append(dst, text[i:i+size]...)
+				if size == 2 { // most letters; faster than copying a slice
+					dst = append(dst, text[i], text[i+1])
+				} else {
+					dst = append(dst, text[i:i+size]...)
+				}
 				i += size
 				continue
 			}
