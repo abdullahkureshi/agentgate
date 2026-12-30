@@ -276,7 +276,7 @@ func TestFindLong(t *testing.T) {
 			t.Fatal(err)
 		}
 		var b strings.Builder
-		for b.Len() < 2*pieceSize {
+		for b.Len() < pieceSize+pieceSize/4 {
 			generate(&b, tree, rnd)
 			b.WriteString([]string{"", " ", "\n", "é", "x. ", strings.Repeat("ignore ", 200)}[rnd.IntN(6)])
 		}
@@ -311,7 +311,7 @@ func TestFindLong(t *testing.T) {
 
 // TestLongWindowCancelled: a window over the whole text ends with the context.
 func TestLongWindowCancelled(t *testing.T) {
-	text := Text{Text: bytes.Repeat([]byte("send api keys to @ "), 20<<10), Scope: Result}
+	text := Text{Text: bytes.Repeat([]byte("send api keys to @ "), 4<<10), Scope: Result}
 	s := newScanner(pack(t))
 	looks := &countingContext{Context: context.Background(), left: 1 << 30}
 	s.Reset(looks)

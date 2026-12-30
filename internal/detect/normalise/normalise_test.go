@@ -534,11 +534,14 @@ func TestCancelled(t *testing.T) {
 func TestReuse(t *testing.T) {
 	n := &Normaliser{}
 	n.Reset(context.Background())
-	if _, err := n.Append(nil, []byte(std(phrase)+tagged(phrase)+strings.Repeat("é&amp;", 1000))); err != nil {
+	if _, err := n.Append(nil, []byte(std(phrase)+tagged(phrase)+strings.Repeat("é&amp;", 1000)+`\n<b>\u001b[m`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := n.Next(); err != nil {
 		t.Fatal(err)
 	}
 	n.Release(64)
-	for _, b := range [][]byte{n.scratch[0], n.scratch[1], n.joined, n.data, n.view, n.tags} {
+	for _, b := range append([][]byte{n.scratch[0], n.scratch[1], n.joined, n.data, n.view, n.tags}, n.spare...) {
 		if cap(b) > 64 {
 			t.Errorf("kept a buffer of %d bytes", cap(b))
 		}
@@ -558,5 +561,29 @@ func TestShareOfControls(t *testing.T) {
 		if err != nil || len(hidden) != want {
 			t.Errorf("%d of %d characters: %q %v, want %d texts", controls, 60+controls, hidden, err, want)
 		}
+	}
+}
+
+// TestKeptBuffers: the buffers of a call hold nothing of it afterwards.
+func TestKeptBuffers(t *testing.T) {
+	n := &Normaliser{}
+	n.Reset(context.Background())
+	if _, err := n.Append(nil, []byte(`x\\n<b>secret \u001b[1my</b>`+std(phrase))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := drain(n); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.spare) == 0 {
+		t.Fatal("no buffer was kept")
+	}
+	n.Release(1 << 20)
+	for _, b := range append([][]byte{n.scratch[0], n.scratch[1], n.joined, n.data, n.view, n.tags}, n.spare...) {
+		if b = b[:cap(b)]; slices.ContainsFunc(b, func(c byte) bool { return c != 0 }) {
+			t.Errorf("kept %q", b)
+		}
+	}
+	if len(n.seen) != 0 {
+		t.Errorf("kept %d texts", len(n.seen))
 	}
 }

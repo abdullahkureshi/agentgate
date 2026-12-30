@@ -101,6 +101,7 @@ type Normaliser struct {
 	data    []byte   // decoded from base64
 	view    []byte   // text of the last View
 	spare   [][]byte // for the texts of readings
+	reread  bool     // spare was used in this call
 	tags    []byte   // tag characters of the current view
 	wide    bool     // the current view has letters that may look Latin
 	coded   bool     // the current view had terminal codes
@@ -132,15 +133,18 @@ func (n *Normaliser) Release(maxBuffer int) {
 		}
 		clear((*b)[:cap(*b)])
 	}
-	spare := n.spare[:0]
-	for _, b := range n.spare {
-		if cap(b) <= maxBuffer {
-			clear(b[:cap(b)])
-			spare = append(spare, b)
+	if n.reread { // the usual call does not pay for the buffers of an earlier one
+		n.reread = false
+		spare := n.spare[:0]
+		for _, b := range n.spare {
+			if cap(b) <= maxBuffer {
+				clear(b[:cap(b)])
+				spare = append(spare, b)
+			}
 		}
+		clear(n.spare[len(spare):])
+		n.spare = spare
 	}
-	clear(n.spare[len(spare):])
-	n.spare = spare
 }
 
 func (n *Normaliser) dropQueue() {
@@ -268,6 +272,7 @@ func (n *Normaliser) queueNext(p pending, text []byte, f class) {
 	if last := len(n.spare) - 1; last >= 0 {
 		b, n.spare = n.spare[last], n.spare[:last]
 	}
+	n.reread = true
 	p.own = true
 	var ok bool
 	if f&classBackslash != 0 && p.escapes < maxEscapes {
