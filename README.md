@@ -17,7 +17,7 @@ make lint test                     # golangci-lint (with gofmt), actionlint, go 
 make                               # lists the available targets
 ```
 
-`agentgate` without `--version`, or with any extra argument, prints usage and exits with code 2. `agentgate config validate` exits with code 2 for an invalid file; the fields and defaults are described in [docs/configuration.md](docs/configuration.md), agents and tool access in [docs/agents-and-access.md](docs/agents-and-access.md). `agentgate audit verify <file>` checks the hash chains of an audit log, see [docs/audit.md](docs/audit.md).
+`agentgate` without `--version`, or with any extra argument, prints usage and exits with code 2. `agentgate config validate` exits with code 2 for an invalid file; the fields and defaults are described in [docs/configuration.md](docs/configuration.md), agents and tool access in [docs/agents-and-access.md](docs/agents-and-access.md), prompt injection detection in [docs/detection.md](docs/detection.md). `agentgate audit verify <file>` checks the hash chains of an audit log, see [docs/audit.md](docs/audit.md).
 
 To put the gateway between Claude Code and an MCP server, follow [docs/clients/claude-code.md](docs/clients/claude-code.md). [`examples/stdio.yaml`](examples/stdio.yaml) is a configuration that works today; `examples/gateway.yaml` shows the complete design and does not start yet.
 

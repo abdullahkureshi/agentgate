@@ -12,6 +12,12 @@
 
 > **Amendment note, 2026-12-30 (T-05).** The circuit breaker per upstream comes with T-06 and only for HTTP ([ADR-006](ADR-006-stdio-gateway-process.md#amendments)). Before, T-05 was to add one for stdio too.
 
+> **Amendment note, 2026-12-30 (T-10).** The first scanner is built. Three points differ from the first text; they are marked "(amended, T-10)" below and explained in the entry "Prompt injection signatures" in [DECISIONS.md](../DECISIONS.md).
+>
+> 1. The normaliser is the package `internal/detect/normalise`, not `detect/text`. One string can give several texts (the string itself, and what is hidden in it), so there is no `Text` type with one normalised string.
+> 2. The span of a signature finding covers the whole original value. T-11 adds offsets for detectors that mask a part of a value.
+> 3. Broken base64 is `detect.unprocessable` only in members that MCP defines as base64: `data` of image and audio blocks and `blob` of an embedded resource. Anywhere else, text that does not decode is just text.
+
 ## Context
 
 The spec defines one evaluation order for every call:
@@ -137,7 +143,7 @@ type Span struct {
 }
 ```
 
-Detectors scan normalised text (NFKC, zero-width and bidi characters removed, encodings decoded) and return spans **relative to the normalised string**. The scanner interceptor maps every span to the **original** string with the offset map kept by `text.Text` (see [How detectors fit in](#how-detectors-fit-in)) before the detection reaches the pipeline. When a match lies inside a decoded segment (for example base64), the mapped span widens to the whole encoded segment, so redaction removes the encoded form too (T-10).
+**Amended (T-10):** the span of a signature finding is the whole original value. The rest of this paragraph applies from T-11. Detectors scan normalised text (NFKC, zero-width and bidi characters removed, encodings decoded) and return spans **relative to the normalised string**. The scanner interceptor maps every span to the **original** string with the offset map kept by `text.Text` (see [How detectors fit in](#how-detectors-fit-in)) before the detection reaches the pipeline. When a match lies inside a decoded segment (for example base64), the mapped span widens to the whole encoded segment, so redaction removes the encoded form too (T-10).
 
 ### CallContext
 
@@ -498,7 +504,7 @@ func (p *Pipeline) Run(ctx context.Context, cc *CallContext, fwd Forwarder) *Out
      | Rego evaluation error, including a conflict (a rule such as `decision` with more than one value) | `policy.eval_error` |
      | Undefined policy decision, or a value other than the four outcomes | `policy.undefined` |
      | Policy input cannot be built from the call (for example arguments that do not match the expected shape) | `policy.invalid_input` |
-     | Normaliser or decoder fails on a payload value (invalid UTF-8, broken base64, nesting deeper than the limit, a payload that is not valid JSON) or a detector rejects it as unprocessable | `detect.unprocessable` |
+     | Normaliser or decoder fails on a payload value (invalid UTF-8, broken base64 in a member that MCP defines as base64 (amended, T-10), nesting deeper than the limit, a payload that is not valid JSON) or a detector rejects it as unprocessable | `detect.unprocessable` |
      | A value larger than a detector's input limit (checked before a sidecar is called) | `detect.too_large` |
      | A tool definition that cannot be parsed or hashed | `pinning.unprocessable` |
 
@@ -559,6 +565,8 @@ A stage is allowed to be empty: until T-16, nothing runs at stage 2, and the ord
 
 ### How detectors fit in
 
+**Amended (T-10).** `detect.NewScanners(cfg.Detectors.Injection, logger)` returns the interceptors `detect.arguments` and `detect.result`, or none when the detector is off. An error stops the start. The normaliser is `internal/detect/normalise`, the rules engine `internal/detect/signature`; neither imports another package of `internal/`, apart from `signature`, which imports `normalise`. The `Text` type and the `Detector` interface below are not built: with one detector they would add nothing. T-11 brings the second one and decides on the interface and on offsets.
+
 `internal/detect` exposes one small interface and composes detectors into the scanning interceptors. The `Text` type and the normaliser that builds it live in the leaf package `internal/detect/text`, so detector sub-packages (`detect/signature`, `detect/secrets`, ...) import `detect/text` and `pipeline` only, and `detect` imports the sub-packages without a cycle.
 
 ```go
@@ -615,8 +623,8 @@ p, err := pipeline.New(
 		identity.NewStatic(cfg.Agents),          // stage 1
 		ratelimit.New(store, cfg.Limits),        // stage 3, registered first
 		policy.NewInterceptor(evaluator),        // stage 3
-		detect.NewArgumentScanner(detectors...), // stage 4
-		detect.NewResultScanner(detectors...),   // stage 6
+		injection[0],                            // stage 4, from detect.NewScanners (amended, T-10)
+		injection[1],                            // stage 6
 	},
 	[]pipeline.Recorder{auditLog, metrics}, // stage 7; auditLog is a PrimaryRecorder
 )

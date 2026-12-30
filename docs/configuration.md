@@ -168,6 +168,8 @@ Each detector has `enabled` and `required`. `required` is `true` by default for 
 | `injection` | `enabled: true`, `required: true` (cannot be `false`), `threshold: 0.8` (0 to 1), `action: deny` |
 | `ml` | `enabled: false`, `required: true`, `timeout_ms: 40` (1 to 60000). With `enabled: true`, set `required: false` to let calls continue when the sidecar is down. |
 
+[detection.md](detection.md) explains the scores of `injection`, what `redact` masks, what is not detected and which harmless texts are blocked. A call that cannot be scanned completely is denied, also with `action: allow`.
+
 ### `limits`
 
 | Field | Type | Notes |

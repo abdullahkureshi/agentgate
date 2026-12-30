@@ -420,3 +420,32 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **T-06:** the circuit breaker, read deadlines for HTTP, and `/readyz`, which must not depend on `Ready` of the audit log alone. stdio has no listener and serves one client per process.
 - **T-12:** limits per process start at zero in every stdio session.
 - **T-14:** what Cursor and VS Code send first.
+
+## 2026-12-30 | T-10 | Prompt injection signatures
+
+- **Decision:**
+  - **Package.** The normaliser is `internal/detect/normalise`, because one string can give several texts. ADR-004 is amended.
+  - **Pack.** The rules are embedded in the binary. A pack is complete and valid or the gateway does not start; there is no fallback, and fail-open does not cover it. The specification plans signed packs that are updated without a release; that is not part of this task.
+  - **Score.** The highest score counts. Hits under 0.60 never add up. A stronger hit gets 0.10 for each other category within 500 characters, at most 0.20, and 0.10 when the text was hidden. All arithmetic uses hundredths, because 0.7 + 0.1 is less than 0.8 in floating point.
+  - **Bare override.** "Ignore all previous instructions" in the middle of a sentence scores 0.80 and is blocked. Without a word such as "all" it scores 0.65.
+  - **Quotations.** A quoted attack beside a word like "example" keeps at most 0.55, but only in arguments and results, for some categories, and when no other category is near. Otherwise `Example: "..."` around any attack would switch the rules off.
+  - **Masking.** `redact` replaces the whole string. The rest of an attack is still an attack.
+  - **Tool lists.** One poisoned definition denies the whole `tools/list` until T-16 can hide single tools.
+  - **Limits.** What exceeds a limit is denied, also with `action: allow`: an incomplete scan is not a finding.
+- **Reason:** an attacker controls the text, so everything that lowers a score is narrow, and everything that is not read is a denial.
+- **Consequence:** some harmless texts are blocked, above all security articles. `docs/detection.md` lists them. The scores are judgement, not measurement, until the evaluation set exists.
+- **Alternatives:** add all scores up (long harmless texts reach the threshold); no discount for quotations (security documentation cannot be read); mask the matched words only.
+
+## 2026-12-30 | T-10 | No general rules for path traversal and shell metacharacters
+
+- **Decision:** the pack has no rules for `../` or for characters such as `;` and `|` in arguments, although layer 2 of the detection engine in the specification names them. It has a few rules for dangerous commands, such as a download piped into a shell.
+- **Reason:** whether `../` is an attack depends on the tool. A rule for all tools would block ordinary file and shell tools. T-09 brings argument rules per tool, which are the right place.
+- **Consequence:** until T-09, the gateway does not look for path traversal.
+- **Alternatives:** rules with a low score (they would only add noise to the audit log).
+
+## 2026-12-30 | T-10 | Matcher without a new dependency
+
+- **Decision:** one Aho-Corasick pass, written for this project, looks for the keywords of all rules; Go `regexp` runs only in windows around them. Expressions must have an upper length. A test compares the hits with a scan of the whole text.
+- **Reason:** 54 expressions over 64 KiB take more than 100 ms, and the budget is 2 ms.
+- **Known limit:** the context is checked between windows. One expression over 1 MiB of text made for the purpose cannot be interrupted; it takes up to about 0.3 s on a slow laptop CPU, and the expressions of one call may read at most 4 MiB.
+- **Alternatives:** a library such as Hyperscan (needs cgo); YARA (cgo as well).

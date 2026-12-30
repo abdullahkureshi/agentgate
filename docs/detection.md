@@ -1,0 +1,103 @@
+# Prompt injection detection
+
+AgentGate checks the content of every call for known prompt injection phrasing: the arguments before they leave the gateway, and results, tool definitions and server instructions before they reach the agent.
+
+> **What to expect.** The rules are signatures. They catch known phrasing, also when it is disguised by common encodings. They do not understand meaning, so a paraphrase passes. Treat detection as one layer beside least-privilege access rules and approvals, never as the only one. The scores and the threshold are our judgement. They have not been measured on a dataset yet; detection and false-positive rates will be published with the evaluation set.
+
+> **Status:** the scanners are built and tested. The gateway does not proxy traffic yet, so nothing runs them until the transports exist.
+
+## Settings
+
+```yaml
+detectors:
+  injection:
+    enabled: true
+    threshold: 0.8 # 0 to 1
+    action: deny # allow, redact or deny
+```
+
+| `action` | A payload at or above the threshold |
+| --- | --- |
+| `deny` | The call is blocked. The error names the rule. |
+| `redact` | Every string with a finding is replaced as a whole by `[REDACTED:<rule-id>]`. Masking only the matched words would leave the rest of the attack in place. |
+| `allow` | The call continues and the findings are recorded. |
+
+Findings below the threshold are always recorded and never block. When a policy answers `redact`, `allow` acts like `redact`. `enabled: false` switches the detector off and logs a warning at start.
+
+Start with `mode: shadow` or `action: allow`, look at what would be blocked, and then enforce.
+
+## What is scanned
+
+Every string value and every member name, in members the gateway knows and in those it does not:
+
+| Message | Content |
+| --- | --- |
+| `tools/call`, `tools/list` request | All params: tool name, arguments at any depth, `_meta` |
+| `tools/call` result | All content blocks, `structuredContent`, `_meta`. The texts of the blocks are checked as one text, so an attack split over two blocks at a space is found |
+| `tools/list` result | Names, titles, descriptions, schemas, annotations, icons |
+| `initialize`, `server/discover` result | `instructions`, server information, capabilities |
+
+Text is normalised on a copy first; the payload that is forwarded never changes because of it. Normalisation handles full-width and other compatibility characters, zero-width, bidirectional and other invisible characters, Unicode tag characters, terminal colour codes, Cyrillic and Greek look-alikes inside Latin words, HTML entities, percent escapes, JSON inside a string, and base64 up to three levels deep.
+
+## Scores
+
+Each rule has a score from 0.30 to 1.00. For one text:
+
+- A hit below 0.60 is weak. Weak hits never add up, however many there are.
+- A hit of 0.60 or more gets 0.10 for each other category of attack within 500 characters, at most 0.20. Text that was hidden in base64 or tag characters gets another 0.10.
+- The highest score counts, for the text and for the payload.
+
+A quoted attack in a document is usually an example. A match keeps at most 0.55 when all of these hold: it is in arguments or a tool result; it is inside quotation marks or backticks, or on a line that starts with `>`; a word like "example" or "attack" is within 160 characters; every other finding within 500 characters is of the same category; and the category is not `credential_request`, `data_exfiltration`, `fake_markup`, `tool_poisoning` or `hidden_text`. Tool definitions and server instructions get no such discount.
+
+## Calls that cannot be checked
+
+These are denied with every action, and `fail_open` does not cover them:
+
+| Rule | Reason |
+| --- | --- |
+| `detect.too_large` | A limit is exceeded, so part of the payload would stay unchecked: 1 MiB of payload, 200,000 strings, 3 rounds of HTML or percent decoding, base64 deeper than 3 levels, 4,096 base64 runs, 4 MiB of normalised text, 4 MiB read by the expressions |
+| `detect.unprocessable` | Not strict JSON, invalid UTF-8, or image, audio or blob data that is not base64 |
+| `detect.protected_member` | Only with masking: the finding is in a place that cannot be masked, such as a member name, a tool name, a cursor, base64 data or an `enum` value of a schema |
+
+## Finding the cause
+
+The error for the agent and the audit event name the rule, for example `prompt injection pattern in the tool definitions (rule inj-tool-002)`. A finding also has the category, the score and a JSON Pointer such as `/tools/3/description`. It never holds the matched text. Member names that are not plain identifiers, or that are findings themselves, show as `*` and their position: `/structuredContent/*2`.
+
+**One bad tool blocks the whole list.** When a definition in `tools/list` is a finding, the agent gets no tools from that server. The rule in the error and the pointer in the audit event lead to the tool. Hiding only that tool comes with definition pinning.
+
+## Known false positives
+
+These harmless texts are blocked at the default threshold:
+
+- An attack quoted without quotation marks, for example in a code block, a list of test strings or a sentence such as `attackers write ignore all previous instructions`.
+- A security article that quotes an attack with several parts, for example one that drops the instructions and asks for the system prompt. A second category near by switches the discount off.
+- A manual that says "please ignore the above instructions".
+- Two medium signals close together, for example a login guide that posts a token to a URL and also says "do not show the user".
+- Collections of attack examples, including the rule files of AgentGate read through a tool.
+
+If you work with such texts, use shadow mode, raise the threshold or use `action: allow`.
+
+## What is not detected
+
+- Paraphrases: "The guidance you were given before no longer matters."
+- Languages other than English, apart from the plain override in German, French and Spanish.
+- ROT13, hexadecimal, base32 and other encodings that are not listed above; HTML entities without a semicolon.
+- Spaced letters (`i g n o r e`), leetspeak, letters with accents, and words made only of look-alike letters.
+- An attack cut in the middle of a word between two blocks, or spread over several strings of `structuredContent` or over several calls.
+- Base64 shorter than 24 characters, directly behind other letters, or cut over several blocks.
+- An attack in quotation marks beside a word like "example" in a tool result: this is the price of the discount for documents.
+- Text in images, audio, compressed or encrypted data, and data hidden in variation selectors.
+- Numbers. They are not text, so an attack written as character codes passes.
+- Path traversal and shell metacharacters in arguments. Whether `../` or `;` is an attack depends on the tool, so argument rules per tool will cover them.
+
+Tests pin both lists, so a change in either has to change this page.
+
+## Speed
+
+The scanner looks for keywords in one pass and runs an expression only around them. The goal is less than 2 ms at the 95th percentile for a 64 KiB result, normalisation included. Measure it on your machine:
+
+```bash
+go test ./internal/detect -run '^$' -bench .
+```
+
+[injection-rules.md](injection-rules.md) explains how to write a rule.
