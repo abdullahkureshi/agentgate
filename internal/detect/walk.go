@@ -266,9 +266,14 @@ var (
 	protectedResult = [][]string{
 		{"resultType"}, {"nextCursor"}, {"cacheScope"}, {"protocolVersion"}, {"supportedVersions", "*"},
 		{"tools", "*", "name"},
-		{"content", "*", "type"}, {"content", "*", "mimeType"}, {"content", "*", "data"},
+		{"content", "*", "type"}, {"content", "*", "mimeType"}, {"content", "*", "data"}, {"content", "*", "uri"},
 		{"content", "*", "resource", "type"}, {"content", "*", "resource", "mimeType"}, {"content", "*", "resource", "blob"},
+		{"content", "*", "resource", "uri"},
+		{"content", "*", "annotations", "audience", "*"}, {"content", "*", "annotations", "lastModified"},
+		{"tools", "*", "execution", "taskSupport"}, {"serverInfo", "websiteUrl"},
 	}
+	// The objects that can have icons. All strings of an icon have a fixed form.
+	withIcons = [][]string{{"content", "*"}, {"tools", "*"}, {"serverInfo"}}
 )
 
 // protected reports whether the value at path cannot be masked.
@@ -282,7 +287,24 @@ func (s *scan) protected(path []step) bool {
 			return true
 		}
 	}
-	return s.sub.result && inSchema(path)
+	return s.sub.result && (inIcon(path) || inSchema(path))
+}
+
+// inIcon reports whether path leads to a member of an icon that MCP defines: src,
+// mimeType, sizes or theme.
+func inIcon(path []step) bool {
+	for _, p := range withIcons {
+		n := len(p)
+		if len(path) < n+3 || !matches(p, path[:n]) || !path[n].is("icons") || !path[n+1].array {
+			continue
+		}
+		member := path[n+2]
+		if len(path) == n+3 {
+			return member.is("src") || member.is("mimeType") || member.is("theme")
+		}
+		return len(path) == n+4 && member.is("sizes") && path[n+3].array
+	}
+	return false
 }
 
 func matches(pattern []string, path []step) bool {

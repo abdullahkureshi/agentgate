@@ -22,7 +22,7 @@ func FuzzScanner(f *testing.F) {
 		f.Add([]byte(payload), uint8(0), uint8(1))
 	}
 	for i, s := range []string{
-		textResult(attack), textResult(attack[:32], attack[33:]), textResult(nested(attack, 2)), textResult(percent(attack, 2)),
+		textResult(attack), textResult(attack[:32], attack[33:]), textResult(farApart...), textResult(nested(attack, 2)), textResult(percent(attack, 2)),
 		textResult("x" + tags(attack)), `{"content":[{"data":"QUJD","type":"image"}]}`, `{"a":"\ud83d\ude00\u0000\n"}`, `[]`, `"x"`, ``,
 	} {
 		f.Add([]byte(s), uint8(i), uint8(i))
@@ -60,6 +60,15 @@ func FuzzScanner(f *testing.F) {
 			case pipeline.VerdictRedact:
 				if jsonrpc.Valid(d.Content, 0) != nil || !bytes.Contains(d.Content, []byte("[REDACTED:")) {
 					t.Errorf("content = %s", d.Content)
+				}
+				again := *cc
+				if stage%2 == 1 {
+					again.Result = d.Content
+				} else {
+					again.Params = d.Content
+				}
+				if second, err := stages[stage%2].Handle(context.Background(), &again); err != nil || second.Verdict != pipeline.VerdictAllow {
+					t.Errorf("the masked payload gets %v (%v): %s", second, err, d.Content)
 				}
 			default:
 				t.Errorf("decision = %v", d)

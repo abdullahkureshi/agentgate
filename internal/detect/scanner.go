@@ -163,29 +163,52 @@ func (s *scanner) Handle(ctx context.Context, cc *pipeline.CallContext) (pipelin
 		cc.AddRisk(riskLabel, 0)
 		return pipeline.Allow(), nil
 	}
-	run := s.engine.pool.Get().(*scan)
-	defer func() {
-		run.release()
-		s.engine.pool.Put(run)
-	}()
+	run := s.engine.get()
 	err := run.payload(ctx, payload, sub)
 	cc.AddRisk(riskLabel, float64(run.score)/100)
-	switch {
-	case err == nil:
-		return run.decide(cc.RedactFindings()), nil
-	case ctx.Err() != nil:
-		return pipeline.Decision{}, ctx.Err()
-	case errors.Is(err, errTooLarge), errors.Is(err, normalise.ErrTooLarge), errors.Is(err, signature.ErrTooLarge):
-		return pipeline.Deny(ruleTooLarge, sub.text+" cannot be scanned: too large or encoded too often"), nil
-	default:
-		return pipeline.Deny(ruleUnprocessable, sub.text+" cannot be scanned: not valid text or base64"), nil
+	var d pipeline.Decision
+	if err == nil {
+		d, err = run.decide(ctx, cc.RedactFindings())
 	}
+	s.engine.put(run)
+	if err == nil {
+		return d, nil
+	}
+	if ctx.Err() != nil {
+		return pipeline.Decision{}, ctx.Err()
+	}
+	rule, problem := failure(err), "not valid text or base64"
+	if rule == ruleTooLarge {
+		problem = "too large or encoded too often"
+	}
+	return pipeline.Deny(rule, sub.text+" cannot be scanned: "+problem), nil
 }
 
-// decide turns the findings into a decision.
-func (s *scan) decide(redactFindings bool) pipeline.Decision {
-	if len(s.findings) == 0 || s.score < s.engine.threshold {
-		return pipeline.Decision{Verdict: pipeline.VerdictAllow, Detections: s.detections(pipeline.VerdictAllow)}
+func (e *engine) get() *scan { return e.pool.Get().(*scan) }
+
+// put keeps s for the next call. It is not deferred: a scan that ended in a panic,
+// which the pipeline catches, can be in any state and is dropped.
+func (e *engine) put(s *scan) {
+	s.release()
+	e.pool.Put(s)
+}
+
+// failure returns the rule for a payload that could not be scanned.
+func failure(err error) string {
+	if errors.Is(err, errTooLarge) || errors.Is(err, normalise.ErrTooLarge) || errors.Is(err, signature.ErrTooLarge) {
+		return ruleTooLarge
+	}
+	return ruleUnprocessable
+}
+
+// attack reports whether the payload reached the threshold.
+func (s *scan) attack() bool { return len(s.findings) > 0 && s.score >= s.engine.threshold }
+
+// decide turns the findings into a decision. It returns an error only when ctx is
+// over.
+func (s *scan) decide(ctx context.Context, redactFindings bool) (pipeline.Decision, error) {
+	if !s.attack() {
+		return pipeline.Decision{Verdict: pipeline.VerdictAllow, Detections: s.detections(pipeline.VerdictAllow)}, nil
 	}
 	action := s.engine.action
 	if action == pipeline.VerdictAllow && redactFindings {
@@ -195,17 +218,66 @@ func (s *scan) decide(redactFindings bool) pipeline.Decision {
 	reason := "prompt injection pattern in " + s.sub.text + " (rule " + rule + ")"
 	switch action {
 	case pipeline.VerdictAllow:
-		return pipeline.Decision{Verdict: pipeline.VerdictAllow, Detections: s.detections(pipeline.VerdictAllow)}
+		return pipeline.Decision{Verdict: pipeline.VerdictAllow, Detections: s.detections(pipeline.VerdictAllow)}, nil
 	case pipeline.VerdictRedact:
-		content, ruleID, problem := s.redacted()
-		if ruleID == "" {
-			return pipeline.Redact(content, rule, reason, s.detections(pipeline.VerdictRedact)...)
+		content, more, ruleID, err := s.masked(ctx)
+		if err != nil {
+			return pipeline.Decision{}, err
 		}
-		rule, reason = ruleID, reason+" "+problem
+		if ruleID == "" {
+			return pipeline.Redact(content, rule, reason, join(s.detections(pipeline.VerdictRedact), more)...), nil
+		}
+		rule, reason = ruleID, reason+" that cannot be masked"
 	}
 	d := pipeline.Deny(rule, reason)
 	d.Detections = s.detections(pipeline.VerdictDeny)
-	return d
+	return d, nil
+}
+
+// masked returns the payload with its findings masked. A mask can be much shorter
+// than the text it replaces and so bring two weak signals together. The result is
+// therefore scanned again, and what is found then is masked as well, once. more
+// holds those detections. ruleID is not empty when the payload has to be denied.
+// An error means that ctx is over.
+func (s *scan) masked(ctx context.Context) (content []byte, more []pipeline.Detection, ruleID string, err error) {
+	content, ruleID = s.redacted()
+	for last := false; ruleID == ""; last = true {
+		again := s.engine.get()
+		err := again.payload(ctx, content, s.sub)
+		switch {
+		case ctx.Err() != nil:
+			return nil, nil, "", ctx.Err()
+		case err != nil:
+			ruleID = failure(err)
+		case !again.attack():
+			s.engine.put(again)
+			return content, more, "", nil
+		case last:
+			ruleID = again.strongest().rule.ID
+		default:
+			more = again.detections(pipeline.VerdictRedact)
+			content, ruleID = again.redacted()
+		}
+		s.engine.put(again)
+	}
+	return nil, nil, ruleID, nil
+}
+
+// join adds the masked findings of the second scan to those of the first, up to the
+// limit. A finding that both have was below the threshold only in the first.
+func join(list, more []pipeline.Detection) []pipeline.Detection {
+	for _, d := range more {
+		i := slices.IndexFunc(list, func(old pipeline.Detection) bool {
+			return old.RuleID == d.RuleID && old.Span.Pointer == d.Span.Pointer
+		})
+		switch {
+		case i >= 0 && d.Action != pipeline.VerdictAllow:
+			list[i].Action = d.Action
+		case i < 0 && len(list) < maxDetections:
+			list = append(list, d)
+		}
+	}
+	return list
 }
 
 // strongest returns the finding that names the decision.

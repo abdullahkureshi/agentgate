@@ -268,10 +268,8 @@ func (s *scan) place(p part) int {
 }
 
 // redacted returns the payload with every string masked that a rule found in a
-// unit over the threshold. Without a result it returns the rule and the reason of
-// the denial.
-func (s *scan) redacted() (content []byte, ruleID, problem string) {
-	const unmaskable = "that cannot be masked"
+// unit over the threshold, or the rule of the denial when that is not possible.
+func (s *scan) redacted() (content []byte, ruleID string) {
 	masked := make([]*place, 0, len(s.places))
 	for i := range s.places {
 		p := &s.places[i]
@@ -279,7 +277,7 @@ func (s *scan) redacted() (content []byte, ruleID, problem string) {
 			continue
 		}
 		if p.protected {
-			return nil, ruleProtected, unmaskable
+			return nil, ruleProtected
 		}
 		masked = append(masked, p)
 	}
@@ -295,10 +293,10 @@ func (s *scan) redacted() (content []byte, ruleID, problem string) {
 	// The result is what the other side gets, so it is read once more the way
 	// the rest of the gateway reads it.
 	if out.Len() > s.engine.maxBytes {
-		return nil, ruleTooLarge, unmaskable
+		return nil, ruleTooLarge
 	}
 	if jsonrpc.Valid(out.Bytes(), 0) != nil || (s.sub.decode != nil && s.sub.decode(out.Bytes()) != nil) {
-		return nil, ruleUnprocessable, unmaskable
+		return nil, ruleUnprocessable
 	}
-	return out.Bytes(), "", ""
+	return out.Bytes(), ""
 }
