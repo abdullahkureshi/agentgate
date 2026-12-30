@@ -204,6 +204,42 @@ func TestRunStdioEnds(t *testing.T) {
 	})
 }
 
+// TestRunStdioHurry: after a signal the client kills the gateway soon, so a server that
+// does not end gets only the short waits. The normal ones take 2 s at least.
+func TestRunStdioHurry(t *testing.T) {
+	s := newSetup(t, `, --mode, "ignore-eof"`, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := s.run(ctx)
+	if _, err := io.WriteString(s.stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bufio.NewReader(s.stdout).ReadString('\n'); err != nil || !strings.Contains(got, `"result":`) {
+		t.Fatalf("got %s, %v", got, err)
+	}
+	cancel()
+	if err := wait(t, done); err != nil {
+		t.Errorf("RunStdio = %v", err)
+	}
+	// The times in the log, so that a slow start or end of the test does not count.
+	at := func(msg string) time.Time {
+		for line := range strings.Lines(s.stderr.String()) {
+			var entry struct {
+				Time time.Time
+				Msg  string
+			}
+			if err := json.Unmarshal([]byte(line), &entry); err == nil && entry.Msg == msg {
+				return entry.Time
+			}
+		}
+		t.Fatalf("the log has no %q:\n%s", msg, s.stderr)
+		return time.Time{}
+	}
+	if took := at("the process of the MCP server ended").Sub(at("the connection ends")); took >= 2*time.Second {
+		t.Errorf("the server had %s to end", took)
+	}
+}
+
 func TestMissing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
 	clean := func() *config.Config {
