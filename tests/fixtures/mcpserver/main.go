@@ -40,6 +40,7 @@ const (
 	askClient     = "ask-client"     // sends requests and notifications before the result
 	progress      = "progress"       // sends progress before the result
 	inputRequired = "input-required" // result that asks the client for more
+	double        = "double"         // sends every result twice
 	longLine      = "long-line"      // result of 20 MiB
 	garbage       = "garbage"        // endless text on stdout after tools/call
 	grandchild    = "grandchild"     // starts a process that keeps stdout open
@@ -168,7 +169,11 @@ func (s *server) write(text string) {
 }
 
 func (s *server) result(id json.RawMessage, result string) {
-	s.write(`{"jsonrpc":"2.0","id":` + string(id) + `,"result":` + result + "}\n")
+	line := `{"jsonrpc":"2.0","id":` + string(id) + `,"result":` + result + "}\n"
+	if s.modes[double] {
+		line += line
+	}
+	s.write(line)
 }
 
 func (s *server) fail(id json.RawMessage, code int, text string) {
@@ -191,7 +196,7 @@ func (s *server) handle(m message) {
 		case s.era == legacy:
 			s.fail(m.ID, -32601, injection)
 		default:
-			s.result(m.ID, `{"supportedVersions":["`+modernVersion+`"],"capabilities":{"tools":{"listChanged":true}},"ttlMs":1000,"cacheScope":"public","resultType":"complete","serverInfo":{"name":"mcpserver","version":"1"}}`)
+			s.result(m.ID, `{"supportedVersions":["`+modernVersion+`"],"capabilities":{"tools":{"listChanged":true}},"ttlMs":1000,"cacheScope":"public","resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"mcpserver","version":"1"}}}`)
 		}
 	case "initialize":
 		var p struct {

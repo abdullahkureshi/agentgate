@@ -31,6 +31,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "audit" {
 		return runAudit(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "stdio" {
+		return runStdio(args[1:], os.Stdin, stdout, stderr)
+	}
 
 	flags := flag.NewFlagSet("agentgate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -41,7 +44,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "\nCommands:\n"+
 			"  audit verify <file>\t\tcheck the hash chains of an audit log\n"+
 			"  config validate <file>\tcheck a gateway.yaml file and print OK or every problem\n"+
-			"  key generate\t\t\tmake an agent key and print it with its hash")
+			"  key generate\t\t\tmake an agent key and print it with its hash\n"+
+			"  stdio --config <file>\t\trun one MCP server behind the gateway, for a client that talks over stdin and stdout")
 	}
 
 	if err := flags.Parse(args); err != nil {
