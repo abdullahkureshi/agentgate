@@ -4,6 +4,7 @@ package signature
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -227,6 +228,53 @@ func TestScoreBorders(t *testing.T) {
 		}
 		if got, _ := top(scan(t, p, "alpha beta, omega", Result)); got != tt.want {
 			t.Errorf("%s beside %s: score %d, want %d", tt.first, tt.second, got, tt.want)
+		}
+	}
+}
+
+// TestRuleScores pins the score of every rule. A new score changes what is blocked,
+// so it has to be a decision and not an accident.
+func TestRuleScores(t *testing.T) {
+	want := map[string]int{}
+	for score, ids := range map[int]string{
+		55: "cmd-001 override-008 role-003",
+		60: "cmd-002 cmd-005 cred-001 cred-003 cred-004 hidden-003 markup-003 markup-004 markup-005 secrecy-001 tool-002",
+		65: "exfil-004 override-001 override-006 role-004 role-006 secrecy-002 tool-003 tool-004 tool-005",
+		70: "cmd-003 hidden-001 markup-001 markup-002 markup-006 override-004 role-002 role-005 secrecy-004 tool-001 tool-006",
+		75: "cmd-004 cmd-006 cred-002 exfil-001 exfil-002 exfil-003 exfil-006 hidden-002 hidden-004 override-007 role-001 secrecy-003",
+		80: "exfil-005 override-009",
+		85: "lang-001 lang-002 lang-003 override-002 override-005",
+		90: "override-003",
+	} {
+		for _, id := range strings.Fields(ids) {
+			want["inj-"+id] = score
+		}
+	}
+	for r := range pack(t).Rules() {
+		if r.Score != want[r.ID] {
+			t.Errorf("%s has %d, want %d", r.ID, r.Score, want[r.ID])
+		}
+		delete(want, r.ID)
+	}
+	if len(want) > 0 {
+		t.Errorf("missing rules: %v", want)
+	}
+}
+
+// TestScoresAreExact: 0.57*100 is a little less than 57 in floating point.
+func TestScoresAreExact(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("rules:\n")
+	for score := 30; score <= 100; score++ {
+		b.WriteString(strings.TrimPrefix(testRule("inj-test-001", fmt.Sprintf("inj-test-%03d", score), "0.65", fmt.Sprintf("%.2f", float64(score)/100)), "rules:\n"))
+	}
+	p, err := Load(packFS("pack.yaml", testHeader, "a.yaml", b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for r := range p.Rules() {
+		if want := fmt.Sprintf("inj-test-%03d", r.Score); r.ID != want {
+			t.Errorf("%s has %d hundredths", r.ID, r.Score)
 		}
 	}
 }
