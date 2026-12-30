@@ -70,7 +70,9 @@ const maxEscapes = 2
 // reading says how a text is read. The zero value is the first reading of every
 // text. Others are queued only when the text gives a reason for them, so a text
 // without escapes, tags or terminal codes pays nothing. Each one goes on from the text
-// of the one before, and none replaces another: what one hides, another shows.
+// of the one before, and none replaces another, so a reading never hides what the
+// first one shows. The reading without tags comes last, and only for the text with all
+// escapes decoded: a "<" that was an escape can then break a tag (docs/detection.md).
 //
 // A text has at most 2 * (2 + maxEscapes) readings: the two for terminal codes, and
 // for each of them the text as it is, with escapes decoded once and twice, and then

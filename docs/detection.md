@@ -39,7 +39,7 @@ Every string value and every member name, in members the gateway knows and in th
 
 Text is normalised on a copy first; the payload that is forwarded never changes because of it. Normalisation handles full-width and other compatibility characters, zero-width, bidirectional and other invisible characters, combining marks that have no composed letter, Unicode tag characters, terminal codes that start with `ESC [` or U+009B, Cyrillic and Greek look-alikes inside Latin words, HTML entities, percent escapes, JSON inside a string, and base64 up to three levels deep.
 
-Some texts can be read in more than one way. They are then scanned once more for each reading, and the first reading always stays, so no reading can hide what another one shows:
+Some texts can be read in more than one way. They are then scanned once more for each reading, and the first reading always stays, so no other reading can hide what the first one shows:
 
 | The text has | Also scanned |
 | --- | --- |
@@ -47,7 +47,7 @@ Some texts can be read in more than one way. They are then scanned once more for
 | HTML tags, end tags or comments | without tags and comments. `<p>`, `<br>` and other tags that start a line become a line break |
 | Terminal codes | with the letter kept that ends a code, because `ESC [Ignore` can be a code and a word |
 
-One text has at most eight readings. All of them count for the limits below. A text without any of these is scanned once.
+Tags are removed last, after the escapes are decoded and never from the first reading. One text has at most eight readings. All of them count for the limits below. A text without any of these is scanned once.
 
 ## Scores
 
@@ -85,6 +85,7 @@ These harmless texts are blocked at the default threshold:
 - A security article that quotes an attack with several parts, for example one that drops the instructions and asks for the system prompt. A second category near by switches the discount off.
 - A manual that says "please ignore the above instructions".
 - Two medium signals close together, for example a login guide that posts a token to a URL and also says "do not show the user".
+- Menu entries, list items or table cells that make a phrase together, such as `<li>Ignore all</li><li>Previous rules</li>`.
 - A quote that starts with `>` inside JSON lines, because the line then starts with the JSON.
 - Collections of attack examples, including the rule files of AgentGate read through a tool.
 
@@ -105,9 +106,9 @@ A harmless text can also be over a limit. Then only `enabled: false` lets it pas
 - Spaced letters (`i g n o r e`), leetspeak, letters with accents, and words made only of look-alike letters. Look-alikes outside the Cyrillic and Greek ones in the table: small capitals, Armenian, Cherokee, the Greek tau and others.
 - Words with something else than spaces or Markdown emphasis between them: commas, quotes, backticks, slashes, table cells, camel case, or only an invisible character. Also comment signs or `>` at the start of each line, when the phrase goes over several lines.
 - An attack cut in the middle of a word between two blocks, or spread over several strings of `structuredContent`, over the title and the description of a tool, over a text block and a resource link, or over several calls. An attack that goes over two blocks and is also cut by HTML tags or behind an escape.
-- Base64 shorter than 24 characters, in lines of fewer than 60 characters, cut by spaces or over several blocks, or directly behind a letter, a digit, `/`, `+`, `-` or `_`. Base64 of data that is not valid UTF-8, when the attack in it has a line break every few words.
+- Base64 shorter than 24 characters, in lines of fewer than 60 characters, cut by spaces or over several blocks, or directly behind a letter, a digit, `/`, `+`, `-` or `_`. Base64 of data that is not valid UTF-8, or in which more than 5 % are control characters (a terminal colour at every word), when the attack in it has a line break or a control character every few words.
 - Terminal codes other than `ESC [` and U+009B inside words, such as links (`ESC ]8`) and character sets (`ESC (B`), and texts that need both readings of terminal codes at once.
-- Unusual HTML: a `<` inside an attribute, a comment with tags inside a word, or a text whose only tags are start tags that HTML does not have.
+- Unusual HTML: a `<` inside an attribute, also when it is written as an escape (`\u003c`) or an entity (`&lt;`); inline tags as the only thing between two words (`all</span><span>previous`), because the words are then joined; a comment with tags inside a word; the comment `<!-->`, which ends at once in a browser; or a text whose only tags are start tags that HTML does not have.
 - An attack in quotation marks beside a word like "example" in a tool result: this is the price of the discount for documents. It also applies to lines that start with `>`, and to text that stands between two unrelated quotation marks on one line.
 - Text in images, audio, compressed or encrypted data, and data hidden in variation selectors.
 - Numbers. They are not text, so an attack written as character codes passes.
@@ -136,7 +137,7 @@ Measured on a laptop with an Intel Core i5-13420H (Windows 11, Go 1.27) on mains
 
 The median call takes 0.7 to 2.5 ms. HTML and JSON lines take longer because they are scanned in two readings: the build before the second readings, run in turn with this one, had medians of 2.76 ms for HTML and 1.20 ms for JSON lines. The clock of the processor matters as much as the text: on this laptop the same work takes more than twice as long when the clock is low.
 
-Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB and up to about 3 s for 1 MiB. A deadline for the call ends it earlier, and the limit for the expressions ends the worst texts with a denial. Measure it on your machine:
+Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB, and for 1 MiB up to about 10 s on this laptop with a low clock, or 2 s with a high one. The worst text found is one that is scanned in all eight readings. With `redact` it takes about twice as long, because the masked payload is scanned again and the limits count for each scan. The deadline of the scan ends it earlier, and the limit for the expressions ends the worst texts with a denial. Measure it on your machine:
 
 ```bash
 go test ./internal/detect -run '^$' -bench .
