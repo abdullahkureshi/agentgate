@@ -134,7 +134,7 @@ Measured on a laptop with an Intel Core i5-13420H (Windows 11, Go 1.27) on mains
 | JSON lines with escapes | 1.92 ms | 1.82 to 2.48 ms | 7 of 12 |
 | HTML | 3.53 ms | 3.24 to 3.69 ms | 0 of 12 |
 
-The median call takes 0.7 to 2.5 ms. HTML and JSON lines take longer because they are scanned in two readings: without the second one, the medians in the same runs were 2.76 ms for HTML and 1.20 ms for JSON lines. The clock of the processor matters as much as the text: on this laptop the same work takes more than twice as long when the clock is low.
+The median call takes 0.7 to 2.5 ms. HTML and JSON lines take longer because they are scanned in two readings: the build before the second readings, run in turn with this one, had medians of 2.76 ms for HTML and 1.20 ms for JSON lines. The clock of the processor matters as much as the text: on this laptop the same work takes more than twice as long when the clock is low.
 
 Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB and up to about 3 s for 1 MiB. A deadline for the call ends it earlier, and the limit for the expressions ends the worst texts with a denial. Measure it on your machine:
 
