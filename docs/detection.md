@@ -117,26 +117,26 @@ Tests pin both lists, so a change in either has to change this page.
 
 ## Speed
 
-The scanner looks for keywords in one pass and runs an expression only around them. The goal is less than 2 ms at the 95th percentile for a 64 KiB result, normalisation included. **JSON and text outside ASCII do not reach it reliably yet.**
+The scanner looks for keywords in one pass and runs an expression only around them. The goal is less than 2 ms at the 95th percentile for a 64 KiB result, normalisation included. **HTML does not reach it. JSON, JSON lines and text outside ASCII do not reach it reliably yet.**
 
-Measured on a laptop with an Intel Core i5-13420H (Windows 11, Go 1.27) on battery, while other programs used 7 to 44 % of the processor. Each value is the 95th percentile of a run of one second, for 12 runs:
+Measured on a laptop with an Intel Core i5-13420H (Windows 11, Go 1.27) on mains power, while other programs used 20 to 30 % of the processor. Each value is the 95th percentile of a run of 0.3 seconds, for 12 runs:
 
 | 64 KiB of | Median | Middle half of the runs | Runs under 2 ms |
 | --- | --- | --- | --- |
-| Logs | 1.23 ms | 1.20 to 1.28 ms | 11 of 12 |
-| Image | 1.27 ms | 1.18 to 2.79 ms | 9 of 12 |
-| Code | 1.33 ms | 1.29 to 1.47 ms | 10 of 12 |
-| Prose | 1.35 ms | 1.21 to 1.54 ms | 10 of 12 |
-| Base64 text | 1.48 ms | 1.45 to 1.62 ms | 11 of 12 |
-| German and Urdu | 2.05 ms | 1.82 to 4.21 ms | 5 of 12 |
-| JSON as text | 2.11 ms | 1.99 to 2.22 ms | 4 of 12 |
-| JSON in `structuredContent` | 2.14 ms | 1.99 to 2.82 ms | 4 of 12 |
+| Logs | 0.95 ms | 0.86 to 1.11 ms | 12 of 12 |
+| Image | 0.98 ms | 0.94 to 1.23 ms | 11 of 12 |
+| Prose | 1.04 ms | 0.95 to 1.25 ms | 12 of 12 |
+| Code | 1.06 ms | 0.94 to 1.16 ms | 10 of 12 |
+| Base64 text | 1.22 ms | 1.13 to 1.41 ms | 11 of 12 |
+| JSON in `structuredContent` | 1.50 ms | 1.45 to 2.20 ms | 8 of 12 |
+| German and Urdu | 1.62 ms | 1.46 to 1.78 ms | 9 of 12 |
+| JSON as text | 1.76 ms | 1.53 to 2.36 ms | 8 of 12 |
+| JSON lines with escapes | 1.92 ms | 1.82 to 2.48 ms | 7 of 12 |
+| HTML | 3.53 ms | 3.24 to 3.69 ms | 0 of 12 |
 
-With less running beside it (2 to 13 %), 12 more runs gave a median of 1.94 ms for German and Urdu, 2.01 ms for JSON as text and 2.17 ms for `structuredContent`; 7, 6 and 5 of them were under 2 ms.
+The median call takes 0.7 to 2.5 ms. HTML and JSON lines take longer because they are scanned in two readings: without the second one, the medians in the same runs were 2.76 ms for HTML and 1.20 ms for JSON lines. The clock of the processor matters as much as the text: on this laptop the same work takes more than twice as long when the clock is low.
 
-The median call takes 0.6 to 1.6 ms. The clock of the processor matters as much as the text: on this laptop the same work takes more than twice as long when the clock is low.
-
-Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB and about 1 to 2 s for 1 MiB. The limit for the expressions ends such a scan with a denial. Measure it on your machine:
+Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB and up to about 3 s for 1 MiB. A deadline for the call ends it earlier, and the limit for the expressions ends the worst texts with a denial. Measure it on your machine:
 
 ```bash
 go test ./internal/detect -run '^$' -bench .
