@@ -3,8 +3,11 @@
 // Package normalise turns the text of a call into the form that the detection
 // rules are written for, and finds text that is hidden in encodings.
 //
-// One value gives one main view and any number of hidden views: text in base64
-// and text in Unicode tag characters. Every view goes through the same steps:
+// One value gives one main view and any number of further views. Hidden views are
+// text in base64 and text in Unicode tag characters. Other readings of the same
+// text are views of their own, too: with JSON escapes decoded when the text is not
+// JSON as a whole, without HTML tags, and with the last letter of terminal codes
+// kept. Every view goes through the same steps:
 //
 //  1. escapes of JSON sent as text
 //  2. terminal codes, NFKC, removal of invisible characters

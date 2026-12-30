@@ -447,5 +447,15 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 
 - **Decision:** one Aho-Corasick pass, written for this project, looks for the keywords of all rules; Go `regexp` runs only in windows around them. Expressions must have an upper length. A test compares the hits with a scan of the whole text.
 - **Reason:** 54 expressions over 64 KiB take more than 100 ms, and the budget is 2 ms.
-- **Known limit:** the context is checked between windows. One expression over 1 MiB of text made for the purpose cannot be interrupted; it takes up to about 0.3 s on a slow laptop CPU, and the expressions of one call may read at most 4 MiB.
+- **Context:** it is checked between windows, and after every 16 KiB in a long window. A scan ends a short time after its deadline, also for 1 MiB of text made for the purpose. Without a deadline the limit of 4 MiB for the expressions of one call ends it, after up to about 3 s on a laptop.
+- **Not lowered:** the harmless short test texts, repeated to 0.8 MiB, already need 3.1 MiB of that limit.
 - **Alternatives:** a library such as Hyperscan (needs cgo); YARA (cgo as well).
+
+## 2026-12-31 | T-10 | One text, several readings
+
+- **Decision:** when a text can be read in more than one way, the detector scans each reading: with JSON escapes decoded once and twice, without HTML tags and comments, and with two readings of terminal codes. There are at most eight per text, they all count for the limits, and they get no bonus for hidden text. Invisible characters are removed by Unicode category (format characters, nonspacing and enclosing marks) after composition, not by a list.
+- **Reason:** tools return JSON lines, cut JSON, code and web pages. In these an ordinary new paragraph or a `<b>` was enough to hide a plain attack. Decoding in place would hide other texts, for example Windows paths, so the first reading stays.
+- **Limit for base64:** only runs that hold a text count for the 4,096. File paths look like base64, and a list of 4,200 of them was denied. The work stays bounded by 16 MiB of base64 per call.
+- **Masking:** the masked payload is scanned again, and masked once more if needed. Members with a fixed set or form of values (`uri`, `audience`, `taskSupport`, icons) are protected: the call is denied instead of sending a value that MCP does not allow.
+- **Consequence:** harmless JSON lines and HTML cost more time than before, see `docs/detection.md`. Other texts do not.
+- **Alternatives:** decode everything in place (hides texts); a list of invisible characters (misses new ones); document HTML as a limit (web pages are the most common way for injected text to arrive).

@@ -42,7 +42,7 @@ Patterns are [RE2](https://github.com/google/re2/wiki/Syntax) expressions for [n
 | Fragment | Meaning |
 | --- | --- |
 | `<b>` | The edge of a word. Use it instead of `\b`, which takes the `_` of `_emphasis_` for a letter. |
-| `<w>` | The gap between two words, with a line break or Markdown emphasis |
+| `<w>` | The gap between two words, with a line break or Markdown emphasis, also as in `**all** **previous**` |
 | `<g40>` | A gap of up to 40 characters that stays in the sentence, from `<g1>` to `<g80>` |
 | others | Lists of words, see `pack.yaml` |
 

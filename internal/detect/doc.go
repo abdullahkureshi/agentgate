@@ -9,7 +9,8 @@
 //
 // The texts of the content blocks of a tool result are matched as one text,
 // because a model reads them as one. Every other string is matched on its own,
-// and so is every text found in base64 or in Unicode tag characters.
+// and so is every text found in base64 or in Unicode tag characters, and every
+// other reading of a text: without HTML tags, for example.
 //
 // What cannot be scanned completely is denied, whatever the configured action:
 // detect.too_large and detect.unprocessable. These are decisions and not errors,
