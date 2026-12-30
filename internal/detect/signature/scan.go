@@ -14,6 +14,10 @@ import (
 // direction. It bounds the work for a text made of anchors.
 const MaxPatternBytes = 4 << 20
 
+// pieceSize is how many bytes an expression reads between two looks at the context
+// when a window is long.
+const pieceSize = 16 << 10
+
 // checkEvery is how many bytes are read between two looks at the context.
 const checkEvery = 64 << 10
 
@@ -287,7 +291,46 @@ func (s *Scanner) find(r *Rule, text []byte, w span) ([][]int, error) {
 	if s.read += w.end - w.start; s.read > s.limit {
 		return nil, ErrTooLarge
 	}
+	if w.end-w.start > 2*pieceSize {
+		return s.findLong(r, text[w.start:w.end])
+	}
 	return r.re.FindAllIndex(text[w.start:w.end], -1), s.ctx.Err()
+}
+
+// findLong returns the same as FindAllIndex, but reads text in pieces and looks at
+// the context after each, because an expression cannot be interrupted.
+func (s *Scanner) findLong(r *Rule, text []byte) (found [][]int, err error) {
+	for pos := 0; pos < len(text); {
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
+		// The expressions below take the start of their text for the start of the
+		// whole text, so what stands at pos needs the character before it.
+		if pos > 0 {
+			before := back(text, pos, 1)
+			if m := r.behind().FindIndex(text[before:forward(text, pos, r.size.max+1)]); m != nil {
+				found = append(found, []int{pos, before + m[1]})
+				pos = before + m[1]
+				continue
+			}
+		}
+		// A match that starts before next has all it depends on before end.
+		next := len(text)
+		if len(text)-pos > pieceSize {
+			next = forward(text, back(text, pos+pieceSize, 1), 1)
+		}
+		m := r.re.FindIndex(text[pos:forward(text, next, r.size.max+1)])
+		switch {
+		case m == nil || pos+m[0] >= next:
+			pos = next
+		case m[0] == 0 && pos > 0: // wrong, as seen above
+			pos = forward(text, pos, 1)
+		default:
+			found = append(found, []int{pos + m[0], pos + m[1]})
+			pos += m[1]
+		}
+	}
+	return found, nil
 }
 
 // back returns the offset n characters before i, or 0.

@@ -6,6 +6,7 @@ import (
 	"iter"
 	"regexp"
 	"slices"
+	"sync"
 )
 
 // Category is the kind of attack a rule looks for.
@@ -60,6 +61,10 @@ type Rule struct {
 	groups   int // of anchors
 	re       *regexp.Regexp
 	size     size
+
+	// behind matches one character and then what re matches directly behind it.
+	// Only long windows need it.
+	behind func() *regexp.Regexp
 }
 
 // Pack is a loaded rule pack. It does not change and is safe for concurrent use.
@@ -90,6 +95,10 @@ func (r *Rule) FindAll(t Text) [][]int {
 		return nil
 	}
 	return r.re.FindAllIndex(t.Text, -1)
+}
+
+func lazily(expression string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expression) })
 }
 
 // Name returns the name of the pack.

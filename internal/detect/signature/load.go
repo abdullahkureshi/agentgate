@@ -363,6 +363,7 @@ func (b *builder) add(src ruleSource) *LoadError {
 	if r.re, r.size, err = compile(expanded); err != nil {
 		return fail("pattern", err.Error())
 	}
+	r.behind = lazily(`\A(?s:.)(?:` + expanded + `)`)
 	b.pack.byID[r.ID] = r
 	b.pack.rules = append(b.pack.rules, r)
 	b.sources = append(b.sources, src)

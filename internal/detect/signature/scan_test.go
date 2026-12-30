@@ -3,6 +3,7 @@
 package signature
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -253,6 +254,94 @@ func TestLongTexts(t *testing.T) {
 
 // TestWindowEdges uses a rule for which a cut in the text would make matches that
 // do not exist, and hide ones that do.
+// TestFindLong: reading a long window in pieces gives what one call gives.
+func TestFindLong(t *testing.T) {
+	t.Parallel()
+	p := pack(t)
+	s := newScanner(p)
+	rnd := rand.New(rand.NewPCG(5, 6))
+	check := func(r *Rule, text []byte) int {
+		t.Helper()
+		got, err := s.findLong(r, text)
+		if want := r.re.FindAllIndex(text, -1); err != nil || !slices.EqualFunc(got, want, slices.Equal[[]int]) {
+			t.Errorf("%s in %d bytes: %d matches, want %d (%v)", r.ID, len(text), len(got), len(want), err)
+		}
+		return len(got)
+	}
+	total := 0
+	for i, r := range p.rules {
+		tree, err := syntax.Parse(r.re.String(), syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for b.Len() < 3*pieceSize {
+			generate(&b, tree, rnd)
+			b.WriteString([]string{"", " ", "\n", "é", "x. ", strings.Repeat("ignore ", 200)}[rnd.IntN(6)])
+		}
+		total += check(r, []byte(b.String()))
+		if i%12 == 0 { // the end of the first piece at each place of a match
+			match := r.re.FindString(b.String())
+			for shift := range len(match) + 2 {
+				text := strings.Repeat("- ", pieceSize/2)[shift:] + match + " " + match + strings.Repeat(" -", pieceSize)
+				check(r, []byte(text))
+			}
+		}
+	}
+	if total < 1000 {
+		t.Errorf("only %d matches", total)
+	}
+	// Conditions for the character before a match, without anything between two.
+	for _, expression := range []string{`\b(?:ab|b)`, `(?m:^)a{1,3}`, `\Ba`, `\b[ .]a?`, `(?:a|ab)(?:c|bcd)?`} {
+		re, size, err := compile(expression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &Rule{ID: expression, re: re, size: size, behind: lazily(`\A(?s:.)(?:` + expression + `)`)}
+		for range 5 {
+			text := make([]byte, 3*pieceSize)
+			for i := range text {
+				text[i] = "aabcd .\n"[rnd.IntN(8)]
+			}
+			check(r, text)
+		}
+	}
+}
+
+// TestLongWindowCancelled: a window over the whole text ends with the context.
+func TestLongWindowCancelled(t *testing.T) {
+	text := Text{Text: bytes.Repeat([]byte("send api keys to @ "), 20<<10), Scope: Result}
+	s := newScanner(pack(t))
+	looks := &countingContext{Context: context.Background(), left: 1 << 30}
+	s.Reset(looks)
+	if _, err := s.Scan(text); err != nil {
+		t.Fatal(err)
+	}
+	total := 1<<30 - looks.left
+	if least := len(text.Text) / pieceSize; total < least {
+		t.Fatalf("%d looks at the context, want at least %d", total, least)
+	}
+	for _, left := range []int{0, total / 2, total - 1} {
+		s.Reset(&countingContext{Context: context.Background(), left: left})
+		if _, err := s.Scan(text); !errors.Is(err, context.Canceled) {
+			t.Errorf("over after %d looks: %v", left, err)
+		}
+	}
+}
+
+// countingContext is over after some looks at it.
+type countingContext struct {
+	context.Context
+	left int
+}
+
+func (c *countingContext) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
 func TestWindowEdges(t *testing.T) {
 	t.Parallel()
 	p, err := Load(packFS("pack.yaml", testHeader, "a.yaml",
