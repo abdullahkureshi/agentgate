@@ -60,7 +60,7 @@ The probe of ADR-005 and two protocol rules are the only messages that do not pa
 **Follow-up**
 
 - **T-06:** circuit breaker, read deadlines and `/readyz` for HTTP. stdio has no read deadline: an idle client is normal, and one process serves one client.
-- **T-10, T-11:** put the detectors into `internal/gateway/stages.go`.
+- **T-11:** put the detectors for secrets and personal data into `internal/gateway/stages.go`. The one for prompt injection is there (T-10).
 - **T-14:** record what Cursor and VS Code send.
 
 ## Alternatives considered

@@ -2,7 +2,7 @@
 
 An open-source, self-hosted security gateway that sits between AI agents and MCP servers and enforces policy on every tool call.
 
-> **Pre-alpha, work in progress. Not ready for production.** `agentgate stdio` runs one MCP server on stdio behind the gateway. It checks the key of the agent, allows or denies tools by name, and writes a hash-chained audit log. **It does not look at the content of calls and results yet:** there is no detection of secrets, personal data or prompt injection, no policy engine, no approvals and no HTTP transport. There are no releases.
+> **Pre-alpha, work in progress. Not ready for production.** `agentgate stdio` runs one MCP server on stdio behind the gateway. It checks the key of the agent, allows or denies tools by name, looks for known prompt injection phrasing in calls, results and tool definitions, and writes a hash-chained audit log. The injection rules are signatures: they miss paraphrases, see [what is not detected](docs/detection.md#what-is-not-detected). **Still missing:** detection of secrets and personal data, the ML classifier for prompt injection, the policy engine, no approvals and no HTTP transport. There are no releases.
 
 ## What exists today
 

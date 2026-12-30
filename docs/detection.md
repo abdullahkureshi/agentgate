@@ -4,7 +4,7 @@ AgentGate checks the content of every call for known prompt injection phrasing: 
 
 > **What to expect.** The rules are signatures. They catch known phrasing, also when it is disguised by common encodings. They do not understand meaning, so a paraphrase passes. Treat detection as one layer beside least-privilege access rules and approvals, never as the only one. The scores and the threshold are our judgement. They have not been measured on a dataset yet; detection and false-positive rates will be published with the evaluation set.
 
-> **Status:** the scanners are built and tested. The gateway does not proxy traffic yet, so nothing runs them until the transports exist.
+> **Status:** `agentgate stdio` runs these checks on every call, and they are on by default. **Other content is not checked yet:** there is no detector for secrets, none for personal data and no ML classifier. A configuration that requires one of them does not start ([what does not work yet](configuration.md#what-does-not-work-yet)).
 
 ## Settings
 
@@ -14,6 +14,7 @@ detectors:
     enabled: true
     threshold: 0.8 # 0 to 1
     action: deny # allow, redact or deny
+    timeout_ms: 2000 # 100 to 10000, for all scans of one call
 ```
 
 | `action` | A payload at or above the threshold |
@@ -66,16 +67,27 @@ These are denied with every action, and `fail_open` does not cover them:
 | Rule | Reason |
 | --- | --- |
 | `detect.too_large` | A limit is exceeded, so part of the payload would stay unchecked: 1 MiB of payload, 200,000 strings, 3 rounds of HTML or percent decoding, base64 deeper than 3 levels, 4,096 base64 runs that hold a text, 16 MiB of base64 in all, 4 MiB of normalised text in all readings, 4 MiB read by the expressions |
+| `detect.timeout` | The scans of the call took longer than `timeout_ms`, see [Time limit](#time-limit) |
 | `detect.unprocessable` | Not strict JSON, invalid UTF-8, or image, audio or blob data that is not base64 |
 | `detect.protected_member` | Only with masking: the finding is in a place that cannot be masked, such as a member name, a tool name, a cursor, base64 data or an `enum` value of a schema, or in a member for which MCP allows only certain values, such as a `uri`, a MIME type, the `audience` or an icon |
 
 A masked payload is scanned again before it is sent on, because a short mask can bring two weak signals together. What is found then is masked as well. If the payload is still over the threshold after that, the call is denied.
 
+**A result over 1 MiB is denied while the detector is on**, although `limits.max_response_bytes` allows 4 MiB by default. That includes images, which arrive as base64 and are a third larger than their file.
+
+## Time limit
+
+A text can be made so that a scan of it takes seconds. All scans of one call therefore share one limit, `timeout_ms`: the arguments, the result and what is scanned again after masking. The time a scan waits for others counts too. When the limit is reached, the call is denied with `detect.timeout`. Neither `action: allow` nor `fail_open` changes that, because whoever writes the text could cause it. In shadow mode the call continues, as after every other check. A scan ends about 0.1 s after its limit at most.
+
+One gateway process runs fewer scans at once than Go has processors, and at least one, so slow texts do not take the whole machine. Payloads of 64 KiB or more leave one of these places free for smaller ones. Even so, somebody who can send many slow payloads can make other calls slower, or have them denied with `detect.timeout`, above all on a machine with one or two processors. Each `agentgate stdio` counts for itself.
+
+Harmless payloads of nearly 1 MiB need 10 to 30 ms on a laptop. Raise the limit only when `detect.timeout` shows up for harmless calls on a slow machine. When an MCP server has already run the tool, a denied result does not undo what it did.
+
 ## Finding the cause
 
-The error for the agent and the audit event name the rule, for example `prompt injection pattern in the tool definitions (rule inj-tool-002)`. A finding also has the category, the score and a JSON Pointer such as `/tools/3/description`. It never holds the matched text. Member names that are not plain identifiers, or that are findings themselves, show as `*` and their position: `/structuredContent/*2`.
+The error for the agent and the audit event name the rule, for example `prompt injection pattern in the tool definitions (rule inj-tool-002)`. The audit event also has all findings with their rule, category and score ([audit.md](audit.md)). It holds neither the matched text nor its place, because the place would name members of the payload. The description of each rule is in [`rules/injection`](../rules/injection).
 
-**One bad tool blocks the whole list.** When a definition in `tools/list` is a finding, the agent gets no tools from that server. The rule in the error and the pointer in the audit event lead to the tool. Hiding only that tool comes with definition pinning.
+**One bad tool blocks the whole list.** When a definition in `tools/list` is a finding, the agent gets no tools from that server. To find the tool, look up the rule from the error and compare the definitions of the server with it. Hiding only that tool comes with definition pinning.
 
 ## Known false positives
 
@@ -137,7 +149,9 @@ Measured on a laptop with an Intel Core i5-13420H (Windows 11, Go 1.27) on mains
 
 The median call takes 0.7 to 2.5 ms. HTML and JSON lines take longer because they are scanned in two readings: the build before the second readings, run in turn with this one, had medians of 2.76 ms for HTML and 1.20 ms for JSON lines. The clock of the processor matters as much as the text: on this laptop the same work takes more than twice as long when the clock is low.
 
-Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB, and for 1 MiB up to about 10 s on this laptop with a low clock, or 2 s with a high one. The worst text found is one that is scanned in all eight readings. With `redact` it takes about twice as long, because the masked payload is scanned again and the limits count for each scan. The deadline of the scan ends it earlier, and the limit for the expressions ends the worst texts with a denial. Measure it on your machine:
+Through the whole gateway (`agentgate stdio` with a small test server, one call after the other, on the same laptop on battery), the detector adds less than 0.1 ms to a small call and 1 to 2 ms to a call that returns 64 KiB of HTML, depending on the clock.
+
+Text made to slow the scanner down takes longer: about 0.1 s for 64 KiB, and for 1 MiB up to about 10 s on this laptop with a low clock, or 2 s with a high one. The worst text found is one that is scanned in all eight readings. With `redact` it takes about twice as long, because the masked payload is scanned again and the limits count for each scan. The [time limit](#time-limit) ends it earlier, and the limit for the expressions ends the worst texts with a denial. Measure it on your machine:
 
 ```bash
 go test ./internal/detect -run '^$' -bench .

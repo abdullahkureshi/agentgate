@@ -459,3 +459,13 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **Masking:** the masked payload is scanned again, and masked once more if needed. Members with a fixed set or form of values (`uri`, `audience`, `taskSupport`, icons) are protected: the call is denied instead of sending a value that MCP does not allow.
 - **Consequence:** harmless JSON lines and HTML cost more time than before, see `docs/detection.md`. Other texts do not.
 - **Alternatives:** decode everything in place (hides texts); a list of invisible characters (misses new ones); document HTML as a limit (web pages are the most common way for injected text to arrive).
+
+## 2026-12-31 | T-10 | Time limit and places for the scans
+
+- **Decision:** `detectors.injection.timeout_ms` (default 2000, from 100 to 10000) is one limit for all scans of a call: arguments, result, the scans after masking, and the time they wait. The scan of the result gets what the scan of the arguments left. When it runs out, the call is denied with `detect.timeout`, as a decision and not as an unavailable dependency, so fail-open does not cover it.
+- **Decision:** a process runs at most one scan less than Go has processors, and at least one. This is not a setting. Payloads of 64 KiB or more get one place less than there are, so that small calls go on beside slow ones.
+- **Decision:** a required injection detector no longer stops the start of `agentgate stdio`. Settings or a rule pack that are not valid do.
+- **Reason:** 1 MiB made for the purpose costs seconds of a processor, and a client can have 32 calls at once. Harmless payloads of nearly 1 MiB need 10 to 30 ms on a laptop, so the default leaves room for slow machines.
+- **Known limit:** many slow payloads can still delay other calls or have them denied, above all with one or two processors. A limit per agent matters only when several agents share a process: T-06.
+- **Known limit:** a result that is denied because the time ran out belongs to a call that the MCP server has already run.
+- **Alternatives:** a limit for each scan (a call could take twice as long); deny at once when no place is free (a short burst of harmless calls would be refused); a setting for the number of scans (one more value to get wrong).
