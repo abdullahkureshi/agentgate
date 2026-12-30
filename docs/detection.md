@@ -55,7 +55,7 @@ These are denied with every action, and `fail_open` does not cover them:
 
 | Rule | Reason |
 | --- | --- |
-| `detect.too_large` | A limit is exceeded, so part of the payload would stay unchecked: 1 MiB of payload, 200,000 strings, 3 rounds of HTML or percent decoding, base64 deeper than 3 levels, 4,096 base64 runs, 4 MiB of normalised text, 4 MiB read by the expressions |
+| `detect.too_large` | A limit is exceeded, so part of the payload would stay unchecked: 1 MiB of payload, 200,000 strings, 3 rounds of HTML or percent decoding, base64 deeper than 3 levels, 4,096 base64 runs that hold a text, 16 MiB of base64 in all, 4 MiB of normalised text, 4 MiB read by the expressions |
 | `detect.unprocessable` | Not strict JSON, invalid UTF-8, or image, audio or blob data that is not base64 |
 | `detect.protected_member` | Only with masking: the finding is in a place that cannot be masked, such as a member name, a tool name, a cursor, base64 data or an `enum` value of a schema |
 

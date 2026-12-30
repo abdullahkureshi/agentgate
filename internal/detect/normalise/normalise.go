@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"hash/maphash"
 	"unicode"
 	"unicode/utf8"
 
@@ -16,8 +17,12 @@ import (
 const (
 	MaxPasses      = 3       // decoding passes for HTML entities and percent escapes, per view
 	MaxDepth       = 3       // base64 inside base64
-	MaxCandidates  = 4096    // base64 runs decoded
+	MaxCandidates  = 4096    // base64 runs that hold a text
 	MaxOutputBytes = 4 << 20 // bytes of all views together
+
+	// MaxDecodeBytes bounds the base64 that is decoded, also when no text is in
+	// it. File paths look like base64, so there can be many such runs.
+	MaxDecodeBytes = 16 << 20
 )
 
 // checkEvery is how many bytes are processed between two looks at the context.
@@ -70,6 +75,7 @@ type Normaliser struct {
 	ctx        context.Context
 	unchecked  int // bytes processed since the last look at ctx
 	candidates int
+	decoded    int // bytes of base64
 	output     int
 	queue      []pending
 	next       int
@@ -82,12 +88,16 @@ type Normaliser struct {
 	tags    []byte // tag characters of the current view
 	wide    bool   // the current view has letters that may look Latin
 	coded   bool   // the current view had terminal codes
+	again   bool   // the current view is not the first reading of its text
+
+	seed maphash.Seed
+	seen map[uint64]struct{} // texts found in base64 in the current value
 }
 
 // Reset prepares n for the next call.
 func (n *Normaliser) Reset(ctx context.Context) {
 	n.ctx = ctx
-	n.unchecked, n.candidates, n.output = 0, 0, 0
+	n.unchecked, n.candidates, n.decoded, n.output = 0, 0, 0, 0
 	n.dropQueue()
 }
 
@@ -96,6 +106,10 @@ func (n *Normaliser) Reset(ctx context.Context) {
 func (n *Normaliser) Release(maxBuffer int) {
 	n.ctx = nil
 	n.dropQueue()
+	if len(n.seen) > 1<<8 {
+		n.seen = nil // a map never gets smaller
+	}
+	clear(n.seen)
 	for _, b := range []*[]byte{&n.scratch[0], &n.scratch[1], &n.joined, &n.data, &n.view, &n.tags} {
 		if cap(*b) > maxBuffer {
 			*b = nil
@@ -113,16 +127,29 @@ func (n *Normaliser) dropQueue() {
 // Next. White space at the start of value joins a separator at the end of dst.
 // value must stay as it is until Next has returned all views.
 func (n *Normaliser) Append(dst, value []byte) ([]byte, error) {
+	// Most strings are short and need no step but the last.
+	if len(value) < minCandidate && classify(value) == 0 {
+		return n.finish(dst, value, 0)
+	}
+	n.forget()
 	return n.process(dst, pending{text: value}, true)
+}
+
+// forget starts a new value.
+func (n *Normaliser) forget() {
+	if len(n.seen) > 0 { // most payloads have thousands of values without base64
+		clear(n.seen)
+	}
 }
 
 // AppendBase64 is Append for a member that MCP defines as base64. The decoded
 // data becomes a hidden view.
 func (n *Normaliser) AppendBase64(dst, value []byte) ([]byte, error) {
-	if n.candidates++; n.candidates > MaxCandidates {
-		return dst, ErrTooLarge
-	}
-	if !n.decodeMember(value) {
+	n.forget()
+	n.again = false
+	if ok, err := n.decodeMember(value); err != nil {
+		return dst, err
+	} else if !ok {
 		return dst, ErrUnprocessable
 	}
 	if err := n.queueDecoded(0); err != nil {
@@ -175,6 +202,7 @@ func (n *Normaliser) process(dst []byte, p pending, search bool) ([]byte, error)
 		return dst, err
 	}
 	n.tags, n.wide, n.coded = n.tags[:0], false, false
+	n.again = p.keepFinal
 	f := classify(text)
 	if f != 0 { // most strings need none of the steps
 		var err error
@@ -199,6 +227,11 @@ func (n *Normaliser) process(dst []byte, p pending, search bool) ([]byte, error)
 	if n.wide {
 		text = n.latinise(text)
 	}
+	return n.finish(dst, text, f)
+}
+
+// finish appends text to dst after the last step.
+func (n *Normaliser) finish(dst, text []byte, f class) ([]byte, error) {
 	before := len(dst)
 	if f&classWide == 0 {
 		dst = appendFinalASCII(dst, text)

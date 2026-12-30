@@ -5,6 +5,7 @@ package normalise
 import (
 	"bytes"
 	"encoding/base64"
+	"hash/maphash"
 	"slices"
 	"unicode/utf8"
 )
@@ -145,22 +146,28 @@ func (n *Normaliser) candidate(b []byte, depth int) error {
 	if len(b)%4 == 1 {
 		b = b[:len(b)-1]
 	}
-	if n.candidates++; n.candidates > MaxCandidates {
-		return ErrTooLarge
-	}
-	if !n.decodeBase64(b) {
-		return nil
+	if ok, err := n.decodeBase64(b); err != nil || !ok {
+		return err
 	}
 	return n.queueDecoded(depth)
 }
 
-// queueDecoded queues the text in n.data.
+// queueDecoded queues the text in n.data. Another reading of a value finds most
+// texts again; they are not queued twice.
 func (n *Normaliser) queueDecoded(depth int) error {
 	text := readable(n.data)
 	if len(text) == 0 {
 		return nil
 	}
-	if depth >= MaxDepth {
+	if n.seen == nil {
+		n.seed, n.seen = maphash.MakeSeed(), make(map[uint64]struct{})
+	}
+	key := maphash.Bytes(n.seed, text)
+	if _, ok := n.seen[key]; ok && n.again {
+		return nil
+	}
+	n.seen[key] = struct{}{}
+	if n.candidates++; n.candidates > MaxCandidates || depth >= MaxDepth {
 		return ErrTooLarge
 	}
 	n.queue = append(n.queue, pending{text: text, kind: Base64, depth: depth + 1})
@@ -168,20 +175,23 @@ func (n *Normaliser) queueDecoded(depth int) error {
 }
 
 // decodeBase64 decodes b without padding, in either alphabet, to n.data. Trailing
-// bits that are not zero are accepted.
-func (n *Normaliser) decodeBase64(b []byte) (ok bool) {
+// bits that are not zero are accepted. An error means that the limit is exceeded.
+func (n *Normaliser) decodeBase64(b []byte) (ok bool, err error) {
+	if n.decoded += len(b); n.decoded > MaxDecodeBytes {
+		return false, ErrTooLarge
+	}
 	enc := base64.RawStdEncoding
 	if bytes.IndexByte(b, '-') >= 0 || bytes.IndexByte(b, '_') >= 0 {
 		enc = base64.RawURLEncoding
 	}
-	var err error
-	n.data, err = enc.AppendDecode(n.data[:0], b)
-	return err == nil
+	var bad error
+	n.data, bad = enc.AppendDecode(n.data[:0], b)
+	return bad == nil, nil
 }
 
 // decodeMember decodes a member that MCP defines as base64 to n.data. White space
 // is ignored and padding is optional.
-func (n *Normaliser) decodeMember(value []byte) (ok bool) {
+func (n *Normaliser) decodeMember(value []byte) (ok bool, err error) {
 	b := value
 	if slices.ContainsFunc(value, isASCIISpace) {
 		b = make([]byte, 0, len(value))

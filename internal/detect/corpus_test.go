@@ -234,20 +234,21 @@ func boolRune(b bool) rune {
 
 func TestOverLimit(t *testing.T) {
 	t.Parallel()
-	random := rand.New(rand.NewPCG(4, 4))
-	candidates := func(n int) string {
-		var b strings.Builder
-		for range n {
-			fmt.Fprintf(&b, "Aa%022d ", random.Uint64())
-		}
-		return b.String()
+	runs := func(n int) string {
+		return fillTo(n*29, func(i int) string { return b64(fmt.Sprintf("harmless text %06d", i)) + " " })
+	}
+	paths := func(format string) string {
+		return fillTo(maxPayloadBytes-100, func(i int) string { return fmt.Sprintf(format, i) + " " })
 	}
 	for name, tt := range map[string]struct{ result, rule string }{
-		"percent, four times":     {textResult(percent(attack, 4)), ruleTooLarge},
-		"base64, four times":      {textResult(nested(attack, 4)), ruleTooLarge},
-		"characters that grow":    {textResult(strings.Repeat("\ufdfa", 300<<10)), ruleTooLarge},
-		"4,097 base64 runs":       {textResult(candidates(4097)), ruleTooLarge},
-		"4,096 base64 runs":       {textResult(candidates(4096)), ""},
+		"percent, four times":  {textResult(percent(attack, 4)), ruleTooLarge},
+		"base64, four times":   {textResult(nested(attack, 4)), ruleTooLarge},
+		"characters that grow": {textResult(strings.Repeat("\ufdfa", 300<<10)), ruleTooLarge},
+		"4,097 base64 runs":    {textResult(runs(4097)), ruleTooLarge},
+		"4,096 base64 runs":    {textResult(runs(4096)), ""},
+		// Paths have the letters of base64, but do not decode to a text.
+		"1 MiB of Java paths":     {textResult(paths("src/main/java/com/example/billing/InvoiceService%d.java")), ""},
+		"1 MiB of React paths":    {textResult(paths("src/components/Dashboard/WidgetPanel%d.tsx")), ""},
 		"image that is no base64": {`{"content":[{"type":"image","mimeType":"image/png","data":"not base64!"}]}`, ruleUnprocessable},
 		"data before the type":    {`{"content":[{"data":"not base64!","mimeType":"image/png","type":"audio"}]}`, ruleUnprocessable},
 		"blob that is no base64":  {`{"content":[{"type":"resource","resource":{"uri":"x:y","blob":"%%"}}]}`, ruleUnprocessable},
