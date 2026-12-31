@@ -293,6 +293,23 @@ func TestOverLimit(t *testing.T) {
 	})
 }
 
+// TestTooLargeReason: the error names the limit when the size is the problem.
+func TestTooLargeReason(t *testing.T) {
+	size := "larger than the limit of 1 MiB for scans"
+	big := strings.Repeat("a", maxPayloadBytes)
+	for want, c := range map[string]call{
+		"the tool arguments cannot be scanned: " + size:                               {params: arguments(big)},
+		"the tool result cannot be scanned: " + size:                                  {result: textResult(big)},
+		"the tool result cannot be scanned: too much text in it or encoded too often": {result: textResult(percent(attack, 4))},
+	} {
+		r := c.run(t)
+		r.want(t, pipeline.VerdictDeny, ruleTooLarge)
+		if r.Decision.Reason != want {
+			t.Errorf("reason = %q, want %q", r.Decision.Reason, want)
+		}
+	}
+}
+
 // TestLimitsOfThisPackage: exactly at a limit a payload is scanned.
 func TestLimitsOfThisPackage(t *testing.T) {
 	payload := []byte(`{"content":[{"type":"text","text":"a"}]}`) // 5 strings

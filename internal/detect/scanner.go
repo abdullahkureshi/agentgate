@@ -222,8 +222,11 @@ func (s *scanner) check(ctx context.Context, cc *pipeline.CallContext, payload [
 		return pipeline.Decision{}, ctx.Err()
 	}
 	rule, problem := failure(err), "not valid text or base64"
-	if rule == ruleTooLarge {
-		problem = "too large or encoded too often"
+	switch {
+	case len(payload) > s.engine.maxBytes:
+		problem = fmt.Sprintf("larger than the limit of %d MiB for scans", maxPayloadBytes>>20)
+	case rule == ruleTooLarge:
+		problem = "too much text in it or encoded too often"
 	}
 	return pipeline.Deny(rule, sub.text+" cannot be scanned: "+problem), nil
 }

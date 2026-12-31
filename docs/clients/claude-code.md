@@ -104,7 +104,7 @@ Run the command from `.mcp.json` in a terminal, with `AGENTGATE_KEY` set. The re
 | A call is refused with `tools.unlisted` | No access rule allows this tool |
 | A call is refused with a rule that starts with `inj-` | Its content looks like prompt injection. If it is harmless, see [known false positives](../detection.md#known-false-positives); `mode: shadow` or `action: allow` only records |
 | No tools, and the error names the tool definitions and a rule `inj-...` | A definition of the MCP server looks like an attack. Check the server before you change a setting |
-| A call is refused with `detect.too_large` | The content is over a limit of the scanner, for example a result over 1 MiB |
+| A call is refused with `detect.too_large` | The content is over a limit of the scanner, for example arguments or a result over 1 MiB |
 | A call is refused with `detect.timeout` | The scan took longer than `detectors.injection.timeout_ms` |
 | A call is refused with `gateway.too_many_calls` | More than `limits.max_concurrent_calls` run at once |
 

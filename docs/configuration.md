@@ -176,7 +176,7 @@ Each detector has `enabled` and `required`. `required` is `true` by default for 
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `max_request_bytes` | integer, 1024 to 16777216, default 1048576 | Largest message from a client. |
+| `max_request_bytes` | integer, 1024 to 16777216, default 1048576 | Largest message from a client. While `detectors.injection` is on, a request with more than 1 MiB of `params` is denied with `detect.too_large`, because it cannot be scanned. |
 | `max_response_bytes` | integer, 1024 to 67108864, default 4194304 | Largest message from an MCP server. While `detectors.injection` is on, a result over 1 MiB is denied with `detect.too_large`, because it cannot be scanned; this includes images. |
 | `max_concurrent_calls` | integer, 1 to 1024, default 32 | Requests that run at once in one gateway process. One more is refused, not queued. |
 | `default` | limit | Applies to every agent. |

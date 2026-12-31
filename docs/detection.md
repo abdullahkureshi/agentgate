@@ -73,7 +73,7 @@ These are denied with every action, and `fail_open` does not cover them:
 
 A masked payload is scanned again before it is sent on, because a short mask can bring two weak signals together. What is found then is masked as well. If the payload is still over the threshold after that, the call is denied.
 
-**A result over 1 MiB is denied while the detector is on**, although `limits.max_response_bytes` allows 4 MiB by default. That includes images, which arrive as base64 and are a third larger than their file.
+**A result over 1 MiB is denied while the detector is on**, although `limits.max_response_bytes` allows 4 MiB by default. The same holds for the `params` of a request when `limits.max_request_bytes` is raised above 1 MiB. For results, that includes images, which arrive as base64 and are a third larger than their file.
 
 ## Time limit
 
