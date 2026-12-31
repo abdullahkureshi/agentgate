@@ -34,9 +34,9 @@ access:
 `
 )
 
-// gateway is the smallest transport around the real stages: bytes in, bytes
+// wireGateway is the smallest transport around the real stages: bytes in, bytes
 // out, and an MCP server that answers every request with the same result.
-type gateway struct {
+type wireGateway struct {
 	pipeline *pipeline.Pipeline
 	audit    auditStub
 	logs     bytes.Buffer
@@ -48,9 +48,9 @@ type gateway struct {
 
 // newGateway builds the gateway for wireAccess or other sections of gateway.yaml.
 // It writes a real audit log when they have the file sink.
-func newGateway(t *testing.T, mode pipeline.Mode, access string) *gateway {
+func newGateway(t *testing.T, mode pipeline.Mode, access string) *wireGateway {
 	t.Helper()
-	g := &gateway{keys: map[string]string{}}
+	g := &wireGateway{keys: map[string]string{}}
 	text := "upstreams: [ { name: fs, transport: stdio, command: [x] } ]\nagents:\n"
 	for _, name := range []string{"alice", "bob"} {
 		key, hash := identity.GenerateKey()
@@ -105,7 +105,7 @@ var eras = []era{
 	}},
 }
 
-func (g *gateway) exchange(t *testing.T, conn proxy.Conn, key, raw string) string {
+func (g *wireGateway) exchange(t *testing.T, conn proxy.Conn, key, raw string) string {
 	t.Helper()
 	g.sent = nil
 	encode := func(m jsonrpc.Message, err error) string {

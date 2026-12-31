@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ type loader struct {
 	now       func() time.Time
 	lookupEnv func(string) (string, bool)
 	maxSize   int64
+	checkFile func(os.FileInfo) error // nil: no check
 }
 
 func defaultLoader() loader {
@@ -40,12 +42,84 @@ func Load(path string) (*Config, error) {
 	return defaultLoader().load(path)
 }
 
+// LoadStdio is Load for a gateway process that serves one stdio upstream. It
+// expands only the secrets of that upstream and the ones outside upstreams, so a
+// gateway for one server does not need the tokens of the others. server may be
+// empty when there is exactly one stdio upstream. On Unix, a file that everyone
+// can write is an error, because it names a program to run.
+func LoadStdio(path, server string) (*Config, Upstream, error) {
+	return defaultLoader().loadStdio(path, server)
+}
+
 func (l loader) load(path string) (*Config, error) {
 	data, err := l.readFile(path)
 	if err != nil {
 		return nil, err
 	}
 	return l.parse(path, data)
+}
+
+func (l loader) loadStdio(path, server string) (*Config, Upstream, error) {
+	l.checkFile = notWorldWritable
+	data, err := l.readFile(path)
+	if err != nil {
+		return nil, Upstream{}, err
+	}
+	return l.parseStdio(path, data, server)
+}
+
+func (l loader) parseStdio(file string, data []byte, server string) (*Config, Upstream, error) {
+	chosen := 0
+	cfg, err := l.parseFor(file, data, func(c *Config, errs *errorList) (func(int) bool, bool) {
+		var ok bool
+		chosen, ok = chooseStdio(c.Upstreams, server, errs)
+		return func(i int) bool { return ok && i == chosen }, ok
+	})
+	if err != nil {
+		return nil, Upstream{}, err
+	}
+	return cfg, cfg.Upstreams[chosen], nil
+}
+
+// chooseStdio returns the index of the stdio upstream named server, or of the
+// only one when server is empty.
+func chooseStdio(ups []Upstream, server string, errs *errorList) (int, bool) {
+	path := []string{"upstreams"}
+	var names []string
+	found := -1
+	for i, u := range ups {
+		if u.Transport == TransportStdio {
+			names = append(names, u.Name)
+			found = i
+		}
+		if server != "" && u.Name == server {
+			if u.Transport != TransportStdio {
+				errs.add(append(path, strconv.Itoa(i), "transport"), "this version can run only stdio upstreams with agentgate stdio")
+				return 0, false
+			}
+			return i, true
+		}
+	}
+	switch {
+	case server != "":
+		errs.add(path, fmt.Sprintf("no upstream has the name %q given with --server", server))
+	case len(names) == 0:
+		errs.add(path, "none has transport stdio")
+	case len(names) > 1:
+		errs.add(path, "several have transport stdio; choose one with --server: "+strings.Join(names, ", "))
+	default:
+		return found, true
+	}
+	return 0, false
+}
+
+// notWorldWritable returns an error when everyone can write the file. The mode
+// says nothing on Windows.
+func notWorldWritable(fi os.FileInfo) error {
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o002 != 0 {
+		return fmt.Errorf("everyone can write the file (mode %04o), and it names the program to run", fi.Mode().Perm())
+	}
+	return nil
 }
 
 // readFile reads at most l.maxSize bytes and fails on larger files.
@@ -55,6 +129,15 @@ func (l loader) readFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	defer func() { _ = f.Close() }()
+	if l.checkFile != nil {
+		fi, err := f.Stat()
+		if err != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
+		if err := l.checkFile(fi); err != nil {
+			return nil, &ValidationError{File: path, Problems: []FieldError{{Reason: err.Error()}}}
+		}
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, l.maxSize+1))
 	if err != nil {
@@ -70,6 +153,14 @@ func (l loader) readFile(path string) ([]byte, error) {
 // then the JSON Schema and the placement of ${...} references, then strict
 // decoding, defaults, secret expansion and the cross-field checks.
 func (l loader) parse(file string, data []byte) (*Config, error) {
+	return l.parseFor(file, data, func(*Config, *errorList) (func(int) bool, bool) {
+		return func(int) bool { return true }, true
+	})
+}
+
+// parseFor is parse for some of the upstreams: choose returns which ones need
+// their secrets, and false when it added a problem instead.
+func (l loader) parseFor(file string, data []byte, choose func(*Config, *errorList) (func(int) bool, bool)) (*Config, error) {
 	var errs errorList
 	findAgentKeys(data, &errs)
 	doc, err := decodeYAML(data)
@@ -94,7 +185,9 @@ func (l loader) parse(file string, data []byte) (*Config, error) {
 		return nil, errs.asError(file)
 	}
 	applyDefaults(cfg)
-	l.expandSecrets(cfg, &errs)
+	if used, ok := choose(cfg, &errs); ok {
+		l.expandSecrets(cfg, used, &errs)
+	}
 	validateSemantics(cfg, l.now(), &errs)
 	if len(errs) > 0 {
 		return nil, errs.asError(file)
@@ -236,10 +329,19 @@ func decodeStrict(tree any) (*Config, *FieldError) {
 }
 
 // expandSecrets replaces every secret reference with the value of its
-// environment variable. Error messages name the variable, never a value.
-func (l loader) expandSecrets(c *Config, errs *errorList) {
+// environment variable, for upstreams only when used says so. Error messages
+// name the variable, never a value.
+func (l loader) expandSecrets(c *Config, used func(upstream int) bool, errs *errorList) {
 	for i := range c.Upstreams {
-		l.expand(&c.Upstreams[i].Token, []string{"upstreams", strconv.Itoa(i), "token"}, errs)
+		if !used(i) {
+			continue
+		}
+		u, at := &c.Upstreams[i], []string{"upstreams", strconv.Itoa(i)}
+		l.expand(&u.Token, append(at, "token"), errs)
+		for name, s := range u.Env {
+			l.expand(&s, []string{at[0], at[1], "env", name}, errs)
+			u.Env[name] = s
+		}
 	}
 	if c.Approvals != nil {
 		l.expand(&c.Approvals.WebhookURL, []string{"approvals", "webhook_url"}, errs)

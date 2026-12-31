@@ -55,9 +55,16 @@ const (
 	DefaultApprovalTimeout      = 300 * time.Second
 	DefaultOnTimeout            = "deny"
 	DefaultAuditSink            = AuditSinkStdout
+	DefaultMaxRequestBytes      = 1 << 20 // 1 MiB
+	DefaultMaxResponseBytes     = 4 << 20 // 4 MiB; images arrive as base64
+	DefaultMaxConcurrentCalls   = 32
 	MaxFailOpenWindow           = 7 * 24 * time.Hour
 	approvalRequestTimeoutSlack = 60 // seconds added to the approval timeout
 )
+
+// AgentKeyVariable is the environment variable in which a client on stdio passes
+// its agent key. No upstream may get it.
+const AgentKeyVariable = "AGENTGATE_KEY"
 
 // DefaultPIIEntities are the PII entities scanned when none are listed.
 var DefaultPIIEntities = []string{"EMAIL", "IBAN", "PHONE"}
@@ -69,8 +76,9 @@ type Config struct {
 	Listen string `json:"listen"`
 	// Mode is enforce (default) or shadow.
 	Mode Mode `json:"mode"`
-	// RequestTimeoutSeconds bounds one tools/call request. It is longer
-	// than Approvals.TimeoutSeconds when approvals are configured.
+	// RequestTimeoutSeconds bounds one request, from when the gateway has read
+	// it to the answer. It is longer than Approvals.TimeoutSeconds when approvals
+	// are configured.
 	RequestTimeoutSeconds int `json:"request_timeout_seconds"`
 	// Upstreams are the MCP servers behind the gateway (at least one).
 	Upstreams []Upstream `json:"upstreams"`
@@ -107,6 +115,12 @@ type Upstream struct {
 	URL string `json:"url,omitempty"`
 	// Command is the program and its arguments (transport stdio only).
 	Command []string `json:"command,omitempty"`
+	// Env holds variables for the MCP server by name (transport stdio only). The
+	// server gets no other variable of the gateway except a short fixed list.
+	Env map[string]Secret `json:"env,omitempty"`
+	// Cwd is the working directory of the MCP server, an absolute path (transport
+	// stdio only). Empty means the directory of the configuration file.
+	Cwd string `json:"cwd,omitempty"`
 	// PinFile is the tool-definition pin file (FR-09), optional.
 	PinFile string `json:"pin_file,omitempty"`
 	// Token is a bearer token for the upstream (transport http only).
@@ -174,9 +188,17 @@ func (m MLDetector) Timeout() time.Duration {
 	return time.Duration(m.TimeoutMS) * time.Millisecond
 }
 
-// Limits configures rate limits and budget caps (FR-07). A nil Limit means
-// no limit at that level.
+// Limits configures the size and number of messages, and rate limits and budget
+// caps (FR-07). A nil Limit means no limit at that level.
 type Limits struct {
+	// MaxRequestBytes is the largest message from a client.
+	MaxRequestBytes int `json:"max_request_bytes"`
+	// MaxResponseBytes is the largest message from an MCP server.
+	MaxResponseBytes int `json:"max_response_bytes"`
+	// MaxConcurrentCalls is how many requests may run at once in one gateway
+	// process.
+	MaxConcurrentCalls int `json:"max_concurrent_calls"`
+
 	Default  *Limit           `json:"default,omitempty"`
 	PerAgent map[string]Limit `json:"per_agent,omitempty"`
 	PerTool  map[string]Limit `json:"per_tool,omitempty"`
@@ -216,10 +238,13 @@ type Audit struct {
 	LogPayloads bool `json:"log_payloads"`
 }
 
-// AuditFile configures the file sink.
+// AuditFile configures the file sink. Exactly one of Path and Dir is set.
 type AuditFile struct {
 	// Path is the file that events are appended to.
-	Path string `json:"path"`
+	Path string `json:"path,omitempty"`
+	// Dir is the directory in which every gateway process creates a file of its
+	// own.
+	Dir string `json:"dir,omitempty"`
 }
 
 // FailOpen is the emergency switch from ADR-003. It is active only while
@@ -248,6 +273,11 @@ func defaults() Config {
 			PII:       PIIDetector{Enabled: false, Required: true, Action: ActionRedact},
 			Injection: InjectionDetector{Enabled: true, Required: true, Threshold: DefaultInjectionThreshold, Action: ActionDeny},
 			ML:        MLDetector{Enabled: false, Required: true, TimeoutMS: int(DefaultMLTimeout / time.Millisecond)},
+		},
+		Limits: Limits{
+			MaxRequestBytes:    DefaultMaxRequestBytes,
+			MaxResponseBytes:   DefaultMaxResponseBytes,
+			MaxConcurrentCalls: DefaultMaxConcurrentCalls,
 		},
 		Audit: Audit{Sinks: []string{DefaultAuditSink}},
 	}

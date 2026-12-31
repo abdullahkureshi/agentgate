@@ -4,6 +4,7 @@ package mcp
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -71,6 +72,7 @@ func FuzzViews(f *testing.F) {
 	} {
 		f.Add([]byte(s))
 	}
+	f.Add([]byte(`{"progressToken":"t","progress":1.5,"total":2,"message":"hidden"}`))
 	for _, s := range hiddenContentInputs(`[{"type":"text","text":"hidden"}]`) {
 		f.Add([]byte(s))
 	}
@@ -98,6 +100,11 @@ func FuzzViews(f *testing.F) {
 				meaning = d.name
 				assertOneMeaning(t, d.name, v)
 			}
+		}
+		if p, err := DecodeProgressParams(in); err != nil {
+			checkViewError(t, err)
+		} else if !jsonrpc.ValidIDToken(p.Token) || !json.Valid(p.Progress) || len(p.Progress)+len(p.Total) > 2*maxProgressNumberBytes {
+			t.Fatalf("progress %+v from %s", p, in)
 		}
 		for _, method := range []string{MethodToolsCall, MethodInitialize} {
 			v, era, err := ResolveProtocolVersion(method, in, "")

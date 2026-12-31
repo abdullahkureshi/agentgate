@@ -27,6 +27,8 @@ func FuzzLoad(f *testing.F) {
 		minimal + "limits: { per_tool: { gh/x: { calls_per_minute: 1 } } }\n",
 		minimal + "limits: { default: { daily_budget_eur: 1e-400 } }\naudit: { sinks: [otlp] }\n",
 		minimal + "audit: { sinks: [file], file: { path: audit.log } }\n",
+		minimal + "    env: { API_TOKEN: '${TOK}', api_token: '${AGENTGATE_KEY}' }\n    cwd: /work\n",
+		minimal + "audit: { sinks: [file], file: { dir: logs } }\nlimits: { max_request_bytes: 1024, max_concurrent_calls: 1 }\n",
 		"a: &a [x]\nb: *a\n",
 		withAgents(rule("id: r, agents: ['claude*'], servers: ['*'], tools: ['get_*', Größe], action: deny")),
 		minimal + "agents: [ { name: a, key_sha256: [" + fakeAgentKey + "] } ]\n",

@@ -2,7 +2,7 @@
 
 This document describes how AgentGate is built: its components, trust boundaries, the decision sequence every call goes through, the Go packages that implement each part, and how the gateway scales. It is the map for contributors and the first stop for a security reviewer.
 
-> **Status: design, partly implemented.** This is the design baseline for v1.0. AgentGate cannot run as a gateway yet. What exists: configuration loading and `agentgate config validate` (`internal/config`), the JSON-RPC parser and the MCP message model (`internal/proxy/jsonrpc`, `internal/mcp`), the interceptor pipeline (`internal/pipeline`), static agent keys (`internal/identity`), the tool allow and deny list (`internal/policy`), the audit log with its `stdout` and `file` sinks and `agentgate audit verify` (`internal/audit`, see [audit.md](audit.md)), and in `internal/proxy` the steps from a parsed message to a pipeline call and back. There are no transports, no other stages and no metrics yet, so everything else here, including the latency figures, is a target and not measured behaviour. The [Package map](#package-map) names the task in the project plan that builds each part. Where the code and this document disagree, the code is wrong or this document is out of date; open an issue either way.
+> **Status: design, partly implemented.** This is the design baseline for v1.0. AgentGate runs as a gateway for one MCP server on stdio (`agentgate stdio`, see [the guide for Claude Code](clients/claude-code.md)), with agent keys, access rules and the audit log, and **without any check of the content** of calls and results. What exists: configuration loading and `agentgate config validate` (`internal/config`), the JSON-RPC parser and the MCP message model (`internal/proxy/jsonrpc`, `internal/mcp`), the interceptor pipeline (`internal/pipeline`), static agent keys (`internal/identity`), the tool allow and deny list (`internal/policy`), the audit log with its `stdout` and `file` sinks and `agentgate audit verify` (`internal/audit`, see [audit.md](audit.md)), and in `internal/proxy` the steps from a parsed message to a pipeline call and back. The stdio transport is in `internal/proxy/relay` and `internal/proxy/stdio`, and `internal/gateway` connects the parts. There is no HTTP transport, no other stage and no metrics yet, so everything else here, including the latency figures, is a target and not measured behaviour. The [Package map](#package-map) names the task in the project plan that builds each part. Where the code and this document disagree, the code is wrong or this document is out of date; open an issue either way.
 
 Requirements, SLOs and the threat model come from the [specification](SPEC.md). Decisions behind this design are recorded in the [ADRs](adr/README.md) and in [DECISIONS.md](DECISIONS.md).
 
@@ -99,12 +99,12 @@ flowchart LR
 | Boundary | What crosses it | Threats (spec STRIDE) | Controls |
 | --- | --- | --- | --- |
 | TB1 agent to gateway | JSON-RPC requests, credentials | Spoofing, DoS, injection in arguments | Stage 1 authentication (static key, then OIDC/mTLS); size limit (1 MiB default) and JSON-RPC validation before any stage; rate limits; TLS 1.3 on external listeners |
-| TB2 gateway to MCP servers | Forwarded calls, tool definitions, results | Tool poisoning, rug pull, indirect injection, elevation (bypassing the gateway) | Results and definitions are treated as untrusted (stages 2 and 6); pinning; agents never hold server credentials; NetworkPolicy lets servers accept traffic only from the gateway; upstream timeouts and a circuit breaker per upstream (T-05, T-06) |
+| TB2 gateway to MCP servers | Forwarded calls, tool definitions, results | Tool poisoning, rug pull, indirect injection, elevation (bypassing the gateway) | Results and definitions are treated as untrusted (stages 2 and 6); pinning; agents never hold server credentials; NetworkPolicy lets servers accept traffic only from the gateway; upstream timeouts (T-05, T-06) and a circuit breaker per HTTP upstream (T-06) |
 | TB3 control plane to gateway | Policy bundles, approval callbacks, configuration | Tampering with policy, forged or replayed approvals | Bundle signature verified before load; last good bundle kept; callback signatures and replay protection (T-19); secrets only from environment or a secret store, never in `gateway.yaml` |
 | TB4 gateway to telemetry | Audit events, metrics, traces | Information disclosure, repudiation | Redact before logging; payloads off by default (`audit.log_payloads: false`); detections never carry matched text, and the audit event leaves out their spans too; credentials and payloads cannot be logged through the call context ([ADR-004](adr/ADR-004-interceptor-pipeline.md)); hash chain for tamper evidence; every event carries user, agent, trace ID, timestamp and decision, with timestamps from an NTP-synced clock (a deployment requirement, documented by T-26) |
 | TB5 gateway to sidecars | Argument and result text for analysis | Disclosure, slow or failing sidecar | Pod-local only, no egress; shared-token authentication; timeouts; `required` flag decides fail behaviour ([ADR-003](adr/ADR-003-fail-closed-default.md)) |
 
-**Deployment note.** In stdio mode the gateway runs on the developer's machine, as the same user as the agent. It still enforces policy on everything the agent sends through it, but it cannot stop that user from launching an MCP server directly. The enforced boundary (TB2 with NetworkPolicy) exists only in the network deployment (Kubernetes or Compose with Streamable HTTP). The threat model (T-31) states this as an assumption.
+**Deployment note.** In stdio mode the gateway runs on the developer's machine, as the same user as the agent. It still enforces policy on everything the agent sends through it, but it cannot stop that user from launching an MCP server directly, and it does not protect files of that user, such as `gateway.yaml`, from the MCP server ([ADR-006](adr/ADR-006-stdio-gateway-process.md)). The enforced boundary (TB2 with NetworkPolicy) exists only in the network deployment (Kubernetes or Compose with Streamable HTTP). The threat model (T-31) states this as an assumption.
 
 ## Decision sequence
 
@@ -147,7 +147,7 @@ sequenceDiagram
 
 | Stage | Responsibility | Package (`internal/`) | Built by | On failure |
 | --- | --- | --- | --- | --- |
-| Transport | Accept the connection, enforce size limit, parse JSON-RPC, build the `CallContext`, forward upstream, write the response | `proxy`, `proxy/jsonrpc`, `mcp` | T-02, T-05, T-06 | Malformed or oversized input: JSON-RPC error (-32700 / -32600), never reaches the stages. Never covered by shadow mode or fail-open |
+| Transport | Accept the connection, enforce size limit, parse JSON-RPC, build the `CallContext`, forward upstream, write the response | `proxy`, `proxy/relay`, `proxy/stdio`, `proxy/jsonrpc`, `mcp` | T-02, T-05, T-06 | Malformed or oversized input: JSON-RPC error (-32700 / -32600), never reaches the stages. Never covered by shadow mode or fail-open |
 | 1 Authenticate | Verify the agent credential; bind the call to a user, an agent and groups | `identity` | T-08 (static keys), T-20 (OIDC, mTLS) | Deny. Always enforced, also in shadow mode and under fail-open |
 | 2 Verify pin | Compare the called tool's current definition hash with the approved lock file | `pinning` | T-16 | Deny (unknown or changed definition, unreadable lock file) |
 | 3 Policy | Rate limits and budget caps, then session flags from earlier calls, then the policy decision (allow/deny lists, argument rules, Rego). A policy `redact` is an obligation for stages 4 and 6 | `ratelimit`, `detect` (`detect.session`), `policy` | T-12, T-18; behavioural layer (follow-up); T-08, T-09, T-15 | Deny (limit exceeded, no policy loaded, evaluation error, undefined decision, Redis unreachable) |
@@ -167,10 +167,12 @@ Every spec stage maps to a named package. Packages marked *new* are not in the s
 
 | Package | Responsibility | Stage | Built by |
 | --- | --- | --- | --- |
-| `cmd/agentgate` | Binary: flags, subcommands (`config validate`, `key generate`, `audit verify`, `pin approve`), calls `internal/gateway` | - | T-00, T-03, T-05, T-07, T-08, T-16 |
+| `cmd/agentgate` | Binary: flags, subcommands (`stdio`, `config validate`, `key generate`, `audit verify`, `pin approve`), calls `internal/gateway` | - | T-00, T-03, T-05, T-07, T-08, T-16 |
 | `internal/gateway` *(new)* | Composition root: builds stores, detectors, interceptors, recorders and transports from the configuration; owns startup, readiness and shutdown. Keeps `main` thin and testable | - | T-05 |
 | `internal/config` *(new)* | Load `gateway.yaml`, apply defaults, expand `${ENV}` secrets, validate against `schemas/gateway.schema.json`. Named in the task plan (T-03) but not in the spec layout | - | T-03 |
-| `internal/proxy` | Transports: stdio and Streamable HTTP listeners, upstream clients with timeouts and a circuit breaker per upstream, session handling, mapping MCP messages to a `CallContext` and `Outcome` to JSON-RPC responses; implements `pipeline.Forwarder` | Transport, 5 | T-04 (mapping), T-05, T-06 |
+| `internal/proxy` | Mapping of MCP messages to a `CallContext` and of an `Outcome` to JSON-RPC responses; implements `pipeline.Forwarder`; the probe. The transports are in sub-packages; Streamable HTTP with a circuit breaker per upstream comes with T-06 | Transport, 5 | T-04, T-05, T-06 |
+| `internal/proxy/relay` | What every transport needs: era and version of a connection and of an MCP server, slots for running calls, request IDs, cancellation. Talks to the MCP server through the interface `Link` ([ADR-006](adr/ADR-006-stdio-gateway-process.md)) | Transport | T-05 |
+| `internal/proxy/stdio` | Messages as lines, the client on standard input and output, the MCP server as a contained child process | Transport | T-05 |
 | `internal/proxy/jsonrpc` | JSON-RPC 2.0 types, batch handling, size limit, error codes | Transport | T-02 |
 | `internal/mcp` *(new)* | Typed views of MCP messages (`initialize`, `tools/list`, `tools/call`, results) on top of `jsonrpc`. Named in the task plan (T-02); separate from `proxy` so stage packages can decode MCP payloads without importing transports | Transport | T-02 |
 | `internal/pipeline` *(new)* | `Decision`, `CallContext`, `Interceptor`, `Recorder`, `Pipeline` ([ADR-004](adr/ADR-004-interceptor-pipeline.md)). Separate from `proxy` so stages depend on the decision model, not on transports | Orchestration | T-04 |
@@ -215,7 +217,7 @@ The diagram shows the main import edges. The table below is the complete rule se
 | 0 (leaves) | `pipeline`, `proxy/jsonrpc`, `config`, `state` | Nothing from `internal/` |
 | 1 | `mcp` | `proxy/jsonrpc` |
 | 2 (stages) | `identity`, `pinning`, `ratelimit`, `policy`, `detect`, `approval`, `audit`, `telemetry` | Layers 0 and 1. Not each other |
-| 3 | `proxy` | `pipeline`, `mcp`, `proxy/jsonrpc`, `config`. Not the stage packages |
+| 3 | `proxy`, `proxy/relay`, `proxy/stdio` | `pipeline`, `mcp`, `proxy/jsonrpc`, `config`. Not the stage packages. `relay` may import `proxy`, `stdio` may import `relay`, never the other way round |
 | 4 | `gateway` | Everything in `internal/` |
 | 5 | `cmd/agentgate` | `gateway`, and `config`, `identity`, `audit` and `pinning` for their CLI subcommands |
 

@@ -31,6 +31,18 @@ var specResults = map[string][]string{
 	"CreateTaskResult":            {"task"},
 	"ListTasksResult":             {"tasks", "nextCursor"},
 	"GetTaskResult":               {"taskId", "status", "statusMessage", "createdAt", "lastUpdatedAt", "ttl", "pollInterval"},
+	"CallToolResult 2024-10-07":   {"toolResult"},
+}
+
+// commonNames are the names in specResults that a complete result may have.
+var commonNames = []string{"createdAt", "description", "lastUpdatedAt", "pollInterval", "status", "statusMessage", "ttl"}
+
+// foreignNames returns the names that a result of the decoder must not have.
+func foreignNames(decoder string) []string {
+	return slices.DeleteFunc(allResultNames(), func(name string) bool {
+		return slices.Contains(specResults[decoder], name) ||
+			decoder != "InputRequiredResult" && slices.Contains(commonNames, name)
+	})
 }
 
 // allResultNames returns every name in specResults once, sorted.
@@ -53,13 +65,12 @@ func resultDecoders() []viewDecoder {
 // resultType is the one its decoder is for.
 func assertOneMeaning(t testing.TB, decoder string, v rawView) {
 	t.Helper()
-	own, ok := specResults[decoder]
-	if !ok {
+	if _, ok := specResults[decoder]; !ok {
 		t.Fatalf("no members listed for %s", decoder)
 	}
 	for _, key := range v.Object().Keys() {
-		for _, name := range allResultNames() {
-			if strings.EqualFold(key, name) && !slices.Contains(own, name) {
+		for _, name := range foreignNames(decoder) {
+			if strings.EqualFold(key, name) {
 				t.Fatalf("%s accepted %q, which belongs to another result type: %s", decoder, key, v.Raw())
 			}
 		}
@@ -89,10 +100,7 @@ func TestSecurityResultHasOneMeaning(t *testing.T) {
 		}
 		assertOneMeaning(t, in.decoder, view)
 		body := strings.TrimPrefix(in.input, "{")
-		for _, name := range allResultNames() {
-			if slices.Contains(specResults[in.decoder], name) {
-				continue
-			}
+		for _, name := range foreignNames(in.decoder) {
 			want := name + `" must be `
 			for _, spelling := range append(caseVariants(name), name) {
 				for _, value := range []string{`"` + fakeSecret + `"`, `[]`, `{}`, `null`, `false`} {
@@ -129,6 +137,35 @@ func TestSecurityResultHasOneMeaning(t *testing.T) {
 	}
 }
 
+// TestCommonMembersInCompleteResults: real servers add members such as status
+// to a tools/call result. They are kept, because they have no second meaning.
+func TestCommonMembersInCompleteResults(t *testing.T) {
+	for shape, in := range map[string]string{
+		"status as text":   `{"content":[{"type":"text","text":"The job has started."}],"status":"queued"}`,
+		"status as number": `{"content":[{"type":"text","text":"[]"}],"isError":false,"status":201}`,
+	} {
+		r, err := DecodeCallToolResult([]byte(in))
+		if err != nil {
+			t.Errorf("%s: %v", shape, err)
+			continue
+		}
+		if string(r.Raw()) != in || !r.Object().Has("status") {
+			t.Errorf("%s: the result changed: %s", shape, r.Raw())
+		}
+	}
+	for _, in := range validInputs() {
+		if !strings.HasSuffix(in.decoder, "Result") || in.decoder == "InputRequiredResult" {
+			continue
+		}
+		for _, name := range commonNames {
+			body := `{"` + name + `":"x",` + strings.TrimPrefix(in.input, "{")
+			if _, err := decoderNamed(t, in.decoder).decode([]byte(body)); err != nil {
+				t.Errorf("%s with %q: %v", in.decoder, name, err)
+			}
+		}
+	}
+}
+
 // TestSecurityHiddenContentIsRejected holds the concrete attacks: text that a
 // legacy client would show to the model beside the result the gateway reads.
 func TestSecurityHiddenContentIsRejected(t *testing.T) {
@@ -153,6 +190,10 @@ func hiddenContentInputs(content string) []string {
 		`{"content":[],"inputRequests":{"a":{}}}`,
 		`{"content":[],"RequestState":"s"}`,
 		`{"content":[],"tools":[]}`,
+		`{"content":[],"toolResult":` + content + `}`,
+		`{"content":[],"ToolResult":"text"}`,
+		`{"toolResult":` + content + `}`,
+		`{"resultType":"input_required","requestState":"s","status":"working"}`,
 		`{"tools":[],"content":` + content + `}`,
 	}
 }

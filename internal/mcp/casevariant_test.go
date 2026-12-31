@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,7 +71,13 @@ func viewLevels(t testing.TB, v rawView) []level {
 	root := func(names ...string) []level { return []level{{"root", v.Object(), names}} }
 	// Every result view knows the members of every result type: its own, and
 	// those it must reject.
-	result := func() []level { return root(append(allResultNames(), "resultType", "_meta")...) }
+	result := func() []level {
+		names := append(allResultNames(), "resultType", "_meta")
+		if _, complete := v.(*InputRequiredResult); !complete {
+			names = slices.DeleteFunc(names, func(n string) bool { return slices.Contains(commonNames, n) })
+		}
+		return root(names...)
+	}
 	switch v := v.(type) {
 	case *InitializeParams:
 		out := append(root("protocolVersion", "capabilities", "clientInfo", "_meta"),

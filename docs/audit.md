@@ -2,7 +2,7 @@
 
 AgentGate writes one audit event for every call that reaches the pipeline, allowed or not (FR-04). The events form a hash chain, and `agentgate audit verify` finds the line where a chain was broken.
 
-> **Status:** T-07 builds the events, the `stdout` and `file` sinks and the verifier (`internal/audit`). The gateway does not run yet (T-05 connects the parts). Export to a SIEM comes with T-23.
+> **Status:** T-07 builds the events, the `stdout` and `file` sinks and the verifier (`internal/audit`). `agentgate stdio` uses the `file` sink. Export to a SIEM comes with T-23.
 
 A message that the transport refuses before stage 1, for example malformed JSON-RPC, is in the gateway's log and not in the audit log ([ADR-005](adr/ADR-005-mcp-protocol-eras.md)).
 
@@ -21,6 +21,7 @@ audit:
 - **A sink that fails stops the calls.** A call whose event cannot be written gets a deny. After that the sink counts as not ready, and calls are denied before they reach an MCP server, also in shadow mode and under fail-open. The denied calls are still recorded, so the gateway works again as soon as one write succeeds. The first event after a failure has `events_lost`, the number of events that are missing. The gateway's log says when the sink fails and when it works again.
 - **A sink must work before the first call.** The gateway writes a `chain_start` event to each sink when it opens it. If that fails or takes longer than 2 seconds, the sink does not open and the gateway must not start.
 - **What a write failure cannot undo.** If a write fails after the call was forwarded, the agent gets no result, but the MCP server did the work. When a sink breaks while the gateway runs, this can happen to **every call that is in flight at that moment**, not only to one. These calls have no audit event. The gateway's own log has a line for each, with the trace ID: `recorder failed, call denied` and `forwarded: true`. Keep that log too.
+- **A gateway that is killed by force records nothing more.** The event of a call is written when the call ends, so a call that is still running at that moment has no event, although the MCP server may have done the work.
 - **An event can say more than the agent got.** If a write takes longer than 2 seconds, or a second recorder fails, the agent gets a deny although the event may say `allow`.
 - **An event does not say whether a denied call reached the MCP server.** A call that was cancelled, or whose result was denied, can look like one that was denied before. `latency_ms.upstream` above 0 shows that it was forwarded; 0 does not prove the opposite.
 - **Durability.** Each event is handed to the operating system in one write. It survives a crash of the gateway. It is not synced to the disk one by one, so a crash of the machine can lose the last events.
@@ -36,6 +37,18 @@ audit:
   - On a system with neither (AIX, Solaris), the file sink does not start.
 - **A file that is moved away stops the calls.** On Unix, the gateway checks before each call is forwarded and before each write that the path still names the file it opened. While the file is renamed, deleted or replaced, calls are denied and nothing is written, and the gateway's log says `audit log failed` with the path. Move the same file back or restart the gateway. After the file is back, one more call is denied: its event shows that the log works. Calls that are in flight when the file goes away have no event, as with any failure. Windows does not let anyone rename, delete or empty the open file.
 
+### One file for each process
+
+A client on stdio starts a gateway for each MCP server and each session, and two gateways cannot share a file. Set a directory instead of a path:
+
+```yaml
+audit:
+  sinks: [file]
+  file: { dir: /home/you/.local/state/agentgate }
+```
+
+The directory must exist. Each gateway creates `agentgate-<server>-<UTC time>-<random>.log` in it, with one chain. The rules above apply to each file. The gateway never deletes one.
+
 ### Rotate the file
 
 The gateway does not rotate the file, does not delete old events, and does not open a new file while it runs. To rotate:
@@ -50,7 +63,7 @@ Do not use a tool that moves the file first and restarts the gateway later: in b
 
 ### Standard output
 
-When the gateway talks to an agent over stdio, its standard output carries MCP messages. Use the `file` sink there. The gateway's own log must not go to standard output when `stdout` is a sink, because `audit verify` reports every line that is not an event. For the same reason, do not send the output of several gateways to one file.
+When the gateway talks to an agent over stdio, its standard output carries MCP messages. `agentgate stdio` does not start with the `stdout` sink. The gateway's own log must not go to standard output when `stdout` is a sink, because `audit verify` reports every line that is not an event. For the same reason, do not send the output of several gateways to one file.
 
 Container runtimes rotate standard output. The second part of such a log begins in the middle of a chain and is `BROKEN` when it is verified alone. Join all parts in their order first, and make sure that the lines are the raw output: some runtimes put a time stamp in front of each line.
 

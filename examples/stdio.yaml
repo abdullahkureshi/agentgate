@@ -1,0 +1,28 @@
+# A gateway that starts today, for one MCP server on stdio. Explained in
+# docs/clients/claude-code.md. Change the paths and put in the hash of a key from:
+#   agentgate key generate
+upstreams:
+  - name: filesystem
+    transport: stdio
+    command: ["mcp-server-filesystem", "/home/you/work"]
+agents:
+  - name: claude-code
+    key_sha256: ["0000000000000000000000000000000000000000000000000000000000000000"]
+access:
+  default: deny
+  rules:
+    - id: read-files
+      agents: [claude-code]
+      servers: [filesystem]
+      tools: ["read_*", "list_*"]
+      action: allow
+# This version has no detectors, and it does not start while they are on. So
+# NOTHING checks the content of calls and results: not for secrets, not for personal
+# data and not for prompt injection. The gateway checks the key of the agent and
+# the tool names above, and it writes the audit log.
+detectors:
+  secrets: { enabled: false }
+  injection: { enabled: false }
+audit:
+  sinks: [file]
+  file: { dir: /home/you/.local/state/agentgate } # must exist

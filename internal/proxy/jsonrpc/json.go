@@ -68,6 +68,15 @@ func ValidIDToken(v []byte) bool {
 	return validate(v, 1) == nil && validRequestID(ID{raw: string(v)})
 }
 
+// IDFromToken returns the ID with this JSON token, for example the requestId of
+// a cancellation. It is false for a token that ValidIDToken refuses.
+func IDFromToken(v []byte) (ID, bool) {
+	if !ValidIDToken(v) {
+		return ID{}, false
+	}
+	return ID{raw: string(v)}, true
+}
+
 // AppendQuoted appends s to dst as a JSON string. Invalid UTF-8 bytes are
 // replaced by U+FFFD, so the output is always valid JSON.
 func AppendQuoted(dst []byte, s string) []byte { return appendQuoted(dst, s) }

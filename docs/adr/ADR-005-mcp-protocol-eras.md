@@ -4,6 +4,9 @@
 - **Date:** 2026-12-21
 - **Spec:** "System architecture", "Functional requirements" (FR-01), "Non-functional requirements and SLOs" (compatibility), "Threat model" (spoofing, tampering, denial of service); FR-02, FR-04 to FR-07, FR-09
 - **Supersedes:** - (amends [ADR-004](ADR-004-interceptor-pipeline.md), see [Amendments to ADR-004](#amendments-to-adr-004))
+- **Amended by:** [ADR-006](ADR-006-stdio-gateway-process.md#amendments) (probe on stdio)
+
+> **Amendment note, 2026-12-30 (T-05).** Rule 3 now says how the probe works on stdio, and the timeout of the probe is no longer open.
 
 ## Context
 
@@ -60,7 +63,7 @@ The gateway is dual-era, and it speaks to the MCP server in the era the client u
 - For a legacy client, the server's answer to the relayed `initialize` is the test.
 - For modern traffic, the gateway sends its own `server/discover` (the probe): to an HTTP server when the gateway starts, to a stdio server when the first modern message arrives.
 - **Only an answer decides.** A discover result or a recognised modern error (-32020, -32021, -32022) means modern. Any other JSON-RPC error means legacy, and so does an HTTP 4xx without a modern error, except 401, 403, 408 and 429.
-- **No answer means unknown, not legacy.** After a timeout, a transport error, a server exit, an HTTP 5xx or an unreadable answer the gateway does not know the era. It probes again, one probe at a time, with a back-off that doubles from 1 second to at most 60 seconds. An answer that comes after the timeout still counts. MCP tells clients to treat a timeout as legacy; a client can start again, but here one slow start would shut out every modern client until the gateway restarts.
+- **No answer means unknown, not legacy.** After a timeout, a transport error, a server exit, an HTTP 5xx or an unreadable answer the gateway does not know the era. It probes again, one probe at a time, with a back-off that doubles from 1 second to at most 60 seconds. An answer that comes after the timeout still counts. On stdio a call waits at most 10 seconds, and the end of the wait does not end the probe: it stays open, and a new one is sent only after it failed (amended by ADR-006). MCP tells clients to treat a timeout as legacy; a client can start again, but here one slow start would shut out every modern client until the gateway restarts.
 - **No answer is final.** The result is kept for 5 minutes, then the server is asked again. Only "modern" from a stdio server is kept for the life of its process.
 - While the era is unknown, legacy traffic works as usual, and modern requests are refused with an answer that names no version and asks the client to try again.
 - The probe comes from the gateway, not from an agent. Clients cannot make it run more often than the back-off allows. It is written to the log, not to the audit trail as a call.
@@ -208,8 +211,8 @@ Stricter rules, which only narrow what is allowed:
 **Open**
 
 - Notifications from the server during a call (`notifications/progress`, `notifications/message`): until T-06 decides how to scan them, the transports relay only progress, rebuilt from its token and numbers without the text, and drop the rest.
-- Whether the clients we test (Claude Code, Cursor, VS Code Copilot) are modern, legacy or dual-era. Not verified yet; T-05 and T-06 record what they send.
-- The probe timeout. MCP says only "reasonable"; T-05 picks a value.
+- Whether the clients we test (Claude Code, Cursor, VS Code Copilot) are modern, legacy or dual-era. Not verified yet. The check for Claude Code is described in [its guide](../clients/claude-code.md#protocol-versions); the others follow with T-14.
+- The probe timeout for HTTP. MCP says only "reasonable"; T-06 picks a value. On stdio it is 10 seconds.
 - HTTP headers for a notification sent by POST: "not defined by this revision". The gateway accepts none in the modern era.
 
 ## Alternatives considered

@@ -28,7 +28,9 @@
 //     [DecodeListToolsResult], [DecodeCallToolResult],
 //     [DecodeInputRequiredResult]) return a *ResultError. Results come from
 //     the upstream server, so the caller reports an upstream protocol error
-//     and never relays the upstream's text.
+//     and never relays the upstream's text;
+//   - [DecodeProgressParams] reads only the token and the numbers of a
+//     notifications/progress, which comes from the upstream server too.
 //
 // Every view sits on an [Object]: the members of a JSON object in input
 // order, with their bytes exactly as received. Unknown and future members
@@ -47,7 +49,9 @@
 // unknown or not its own, and every member that the supported MCP revisions
 // define for another type of result (content in an input_required result, or
 // inputRequests beside content). A peer that tells results apart in another way
-// would otherwise use a member AgentGate never exposed.
+// would otherwise use a member AgentGate never exposed. The exception are common
+// words such as status and description in a complete result, which servers add
+// to their own results and which carry no second meaning there.
 //
 // Views never decode base64 data, resolve URIs or validate JSON Schemas.
 // Content that reaches the model, such as instructions, tool descriptions,

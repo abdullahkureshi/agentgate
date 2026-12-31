@@ -51,6 +51,25 @@ jobs:
       - run: make test
       - run: make version-check
 
+  # Processes, files and the environment behave differently there. No race
+  # detector: that needs a C compiler, and the job above has it.
+  test-windows:
+    name: Test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./...
+      - run: go test ./...
+
   gitleaks:
     name: Gitleaks
     runs-on: ubuntu-latest

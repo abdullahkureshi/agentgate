@@ -122,7 +122,7 @@ func TestEnvReferencesOnlyInSecretFields(t *testing.T) {
 			verr := mustValidationError(t, err)
 			found := false
 			for _, p := range verr.Problems {
-				if p.String() == tt.path+": environment references (${...}) are allowed only in secret fields (upstreams[].token, approvals.webhook_url, approvals.signing_secret)" ||
+				if p.String() == tt.path+": environment references (${...}) are allowed only in secret fields (upstreams[].token, upstreams[].env, approvals.webhook_url, approvals.signing_secret)" ||
 					p.String() == tt.path+": environment references (${...}) are not allowed in keys" {
 					found = true
 				}

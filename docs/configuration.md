@@ -3,10 +3,10 @@
 AgentGate reads one YAML file, `gateway.yaml`. The file is validated when it is loaded: an invalid file stops the gateway with a list of every problem and its field path (fail closed, [ADR-003](adr/ADR-003-fail-closed-default.md)).
 
 - Schema: [`schemas/gateway.schema.json`](../schemas/gateway.schema.json) (JSON Schema draft 2020-12). Editors with YAML schema support can use it for completion.
-- Example: [`examples/gateway.yaml`](../examples/gateway.yaml), the example from the [specification](SPEC.md). It has no `agents`, so every call would be denied; [`examples/agents.yaml`](../examples/agents.yaml) shows agents and access rules.
+- Example: [`examples/gateway.yaml`](../examples/gateway.yaml), the example from the [specification](SPEC.md). It asks for parts that do not exist yet, so the gateway does not start with it. [`examples/stdio.yaml`](../examples/stdio.yaml) does start; [`examples/agents.yaml`](../examples/agents.yaml) shows agents and access rules.
 - Go package: `internal/config` (`config.Load`).
 
-> **Status:** T-03 loads and validates the file. The parts of the gateway that use each section are built by later tasks (named in the tables), so a valid setting may not have an effect yet.
+> **Status:** some sections are for parts of the gateway that later tasks build (named in the tables). `agentgate config validate` accepts them, but valid does not mean available: see [What does not work yet](#what-does-not-work-yet).
 
 ## Check a file
 
@@ -27,6 +27,23 @@ invalid configuration gateway.yaml: 3 problems
 
 Problems are found in two passes. The first checks YAML syntax, the schema (structure, types, allowed values, ranges, unknown keys) and the placement of `${...}` references. The cross-field checks (marked "cross-field" below) run once the first pass is clean.
 
+## What does not work yet
+
+`agentgate stdio` does not start with a setting that it cannot honour, so that nobody relies on a protection that is not there. It names each field and exits with code 2.
+
+| Setting | On `agentgate stdio` |
+| --- | --- |
+| `detectors.*` with `enabled: true` and `required: true` | Refused. `secrets` and `injection` are on by default, so switch them off explicitly |
+| `detectors.*` with `enabled: true` and `required: false` | It starts with a warning in the log, and **this detector checks nothing** |
+| `policy`, `approvals`, `limits.default`, `limits.per_agent`, `limits.per_tool`, and `pin_file` of the chosen upstream | Refused |
+| `audit.sinks` with `stdout` | Refused: standard output carries MCP messages |
+| `audit.sinks` with `otlp` or `syslog` | Refused |
+| `audit.file.path` or `audit.file.dir` that is not absolute | Refused: the client chooses the current directory |
+| An upstream with transport `http` | Cannot be chosen |
+| `listen` | Ignored |
+
+On Unix, the file is also refused when every user can write to it, because it names a program to run.
+
 ## Rules for the file
 
 - At most 1 MiB and exactly one YAML document.
@@ -41,6 +58,7 @@ Secrets are never written in `gateway.yaml` ([SPEC](SPEC.md), "Security of the g
 | Secret field | Used for |
 | --- | --- |
 | `upstreams[].token` | Bearer token sent to an `http` upstream |
+| `upstreams[].env`, every value | Variables for a `stdio` MCP server |
 | `approvals.webhook_url` | Slack incoming-webhook or generic webhook URL |
 | `approvals.signing_secret` | Key that signs approval callbacks |
 
@@ -63,13 +81,13 @@ Error messages name the field and the variable, never a value. They do repeat na
 | --- | --- | --- | --- |
 | `listen` | `host:port` | `127.0.0.1:8443` | Agent-facing listener. Port 1 to 65535, no spaces or `/` in the host. Use `0.0.0.0:8443` in a container. |
 | `mode` | `enforce` \| `shadow` | `enforce` | `shadow` evaluates and logs `would_deny` but blocks nothing in stages 2 to 6; authentication and audit are always enforced (FR-15, T-17). |
-| `request_timeout_seconds` | integer 1 to 86460 | 60, or `approvals.timeout_seconds` + 60 when `approvals` is set | Timeout for one `tools/call`. Cross-field: must be longer than `approvals.timeout_seconds`, so a held call does not time out before its approval ([ADR-004](adr/ADR-004-interceptor-pipeline.md), step 8). |
+| `request_timeout_seconds` | integer 1 to 86460 | 60, or `approvals.timeout_seconds` + 60 when `approvals` is set | Timeout for one request, from when the gateway has read it. Progress messages do not extend it. Cross-field: must be longer than `approvals.timeout_seconds`, so a held call does not time out before its approval ([ADR-004](adr/ADR-004-interceptor-pipeline.md), step 8). |
 | `upstreams` | list | required, at least one | MCP servers behind the gateway. |
 | `agents` | list | none | Agents and the hashes of their keys, see below (FR-02, T-08). Without agents, every call is denied. |
 | `access` | object | `default: deny`, no rules | Tool allow and deny list, see below (FR-02, T-08). |
 | `policy` | object | none | OPA policy bundle (FR-08, T-15). |
 | `detectors` | object | see below | Content scanners. |
-| `limits` | object | none | Rate limits and budgets (FR-07, T-12). |
+| `limits` | object | see below | Size and number of messages (T-05), rate limits and budgets (FR-07, T-12). |
 | `approvals` | object | none | Human approval (FR-10, T-19). Without it, a call that policy marks `require_approval` is denied. |
 | `audit` | object | see below | Audit log (FR-04, T-07). |
 | `fail_open` | object | off | Emergency switch, see below. |
@@ -81,9 +99,30 @@ Error messages name the field and the variable, never a value. They do repeat na
 | `name` | string | required | Lower case letters, digits, `-` and `_`, up to 63 characters. Cross-field: unique. |
 | `transport` | `http` \| `stdio` | required | |
 | `url` | `http://` or `https://` URL | | Cross-field: required for `http`, not allowed for `stdio`; must have a host, a valid query string and no credentials. |
-| `command` | list of strings | | Program and arguments. Cross-field: required for `stdio`, not allowed for `http`. |
+| `command` | list of strings | | Program and arguments, started without a shell. The program is an absolute path or a name in `PATH`; batch files (`.cmd`, `.bat`) are refused on Windows ([what to do](clients/claude-code.md#windows)). Cross-field: required for `stdio`, not allowed for `http`. |
+| `env` | map of variable name to secret | none | Cross-field: `stdio` only. Variables for the MCP server, see below. Names have letters, digits and `_` and do not start with a digit. At most 64, and no two that differ only in case. `${AGENTGATE_KEY}`, the key of the agent, is refused. |
+| `cwd` | absolute path | directory of `gateway.yaml` | Cross-field: `stdio` only. Working directory of the MCP server. |
 | `pin_file` | path | none | Tool-definition pin file (FR-09). |
 | `token` | secret | none | Cross-field: `http` only. |
+
+**What a `stdio` server gets from the environment.** Not the whole environment of the gateway, but only these variables, when they are set, and then those in `env`:
+
+- Unix: `HOME`, `LOGNAME`, `USER`, `PATH`, `TMPDIR`, `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE`
+- Windows: `APPDATA`, `HOMEDRIVE`, `HOMEPATH`, `LOCALAPPDATA`, `PATH`, `PATHEXT`, `PROCESSOR_ARCHITECTURE`, `SYSTEMDRIVE`, `SYSTEMROOT`, `TEMP`, `TMP`, `USERNAME`, `USERPROFILE`, `WINDIR`
+
+Every value in `env` is a reference, also one that is not secret:
+
+```yaml
+upstreams:
+  - name: github
+    transport: stdio
+    command: ["github-mcp-server", "stdio"]
+    env:
+      GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_MCP_TOKEN}
+      LOG_LEVEL: ${GITHUB_MCP_LOG_LEVEL}
+```
+
+`agentgate stdio` reads only the variables of the server that it runs.
 
 ### `agents[]`
 
@@ -133,11 +172,14 @@ Each detector has `enabled` and `required`. `required` is `true` by default for 
 
 | Field | Type | Notes |
 | --- | --- | --- |
+| `max_request_bytes` | integer, 1024 to 16777216, default 1048576 | Largest message from a client. |
+| `max_response_bytes` | integer, 1024 to 67108864, default 4194304 | Largest message from an MCP server. |
+| `max_concurrent_calls` | integer, 1 to 1024, default 32 | Requests that run at once in one gateway process. One more is refused, not queued. |
 | `default` | limit | Applies to every agent. |
 | `per_agent` | map of agent name to limit | |
 | `per_tool` | map of tool name to limit | Tool names may contain `/`, for example `github/push_files`. |
 
-A limit has at least one of `calls_per_minute` (integer, 1 to 1000000000) and `daily_budget_eur` (number, greater than 0). A field that is left out is not limited, and no limit is applied when the section is missing. Zero is an error: it does not mean "unlimited" or "nothing allowed".
+A limit has at least one of `calls_per_minute` (integer, 1 to 1000000000) and `daily_budget_eur` (number, greater than 0). A field that is left out is not limited. Zero is an error: it does not mean "unlimited" or "nothing allowed". The three `max_` fields always apply, also when the section is missing. The memory for messages is at most about `max_concurrent_calls` x (`max_request_bytes` + `max_response_bytes`), times a small factor for copies.
 
 ### `approvals`
 
@@ -154,7 +196,8 @@ A limit has at least one of `calls_per_minute` (integer, 1 to 1000000000) and `d
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `sinks` | list of `stdout`, `file`, `otlp`, `syslog` | `[stdout]` | Unique. Cross-field: must include a primary audit sink, `stdout` or `file`. The gateway denies calls that it cannot record there ([ADR-004](adr/ADR-004-interceptor-pipeline.md)); `otlp` and `syslog` only export events. |
-| `file.path` | path | none | File that events are appended to; its directory must exist. One gateway process per file: the start fails when another process has it. Do not move or empty it while the gateway runs ([how to rotate](audit.md#rotate-the-file)). Cross-field: required with the sink `file`, not allowed without it; not blank and without control characters. |
+| `file.path` | path | none | File that events are appended to; its directory must exist. One gateway process per file: the start fails when another process has it. Do not move or empty it while the gateway runs ([how to rotate](audit.md#rotate-the-file)). Cross-field: `file` is required with the sink `file` and not allowed without it, and has exactly one of `path` and `dir`; not blank and without control characters. |
+| `file.dir` | path | none | Existing directory in which every gateway process creates a file of its own. For stdio, where a client starts one gateway per server and session. |
 | `log_payloads` | boolean | `false` | Cross-field: only `false` is accepted. Payloads are never written to the audit log. |
 
 [audit.md](audit.md) describes the events, the rules for the file and `agentgate audit verify`.

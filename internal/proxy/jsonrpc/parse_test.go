@@ -900,3 +900,33 @@ func TestConcurrentParse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestIDFromToken(t *testing.T) {
+	for tok, key := range map[string]string{`"a\/1"`: "s:a/1", `"1"`: "s:1", `1`: "n:1", `-7`: "n:-7", `18446744073709551615`: "n:18446744073709551615"} {
+		id, ok := IDFromToken([]byte(tok))
+		if !ok || id.Key() != key || string(id.Raw()) != tok {
+			t.Errorf("IDFromToken(%s) = %s, %t; want key %s", tok, id.Key(), ok, key)
+		}
+	}
+	for _, tok := range []string{"", "null", "1.0", "1e2", "-0", "{}", "[1]", "true", `"a`, "123456789012345678901", " 1"} {
+		if id, ok := IDFromToken([]byte(tok)); ok || !id.IsAbsent() {
+			t.Errorf("IDFromToken(%q) = %v, %t", tok, id, ok)
+		}
+	}
+}
+
+// TestRejectSize: a transport that stops reading gives the answer of Parse.
+func TestRejectSize(t *testing.T) {
+	_, err := Parse([]byte("{         }"), Limits{MaxMessageBytes: 10})
+	var rej *Rejection
+	if !errors.As(err, &rej) {
+		t.Fatalf("Parse = %v", err)
+	}
+	want, err := Encode(rej.Response())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Encode(RejectSize(10)); err != nil || string(got) != string(want) {
+		t.Errorf("RejectSize = %s, %v, want %s", got, err, want)
+	}
+}

@@ -237,8 +237,7 @@ func setParams(cc *pipeline.CallContext, params json.RawMessage, gatewayVersion 
 		cc.Params = json.RawMessage(`{"protocolVersion":` + quote(cc.ProtocolVersion) +
 			`,"capabilities":{},"clientInfo":` + clientInfo(gatewayVersion) + `}`)
 	case mcp.MethodServerDiscover:
-		cc.Params = json.RawMessage(`{"_meta":{` + quote(mcp.MetaProtocolVersion) + `:` + quote(cc.ProtocolVersion) + `,` +
-			quote(mcp.MetaClientCapabilities) + `:{},` + quote(mcp.MetaClientInfo) + `:` + clientInfo(gatewayVersion) + `}}`)
+		cc.Params = discoverParams(cc.ProtocolVersion, gatewayVersion)
 	case mcp.NotificationCancelled:
 		obj, err := mcp.ParseObject(params)
 		if err != nil {
@@ -255,6 +254,12 @@ func setParams(cc *pipeline.CallContext, params json.RawMessage, gatewayVersion 
 		cc.Params = params // never forwarded
 	}
 	return nil
+}
+
+// discoverParams are the params of every server/discover that the gateway sends.
+func discoverParams(version, gatewayVersion string) json.RawMessage {
+	return json.RawMessage(`{"_meta":{` + quote(mcp.MetaProtocolVersion) + `:` + quote(version) + `,` +
+		quote(mcp.MetaClientCapabilities) + `:{},` + quote(mcp.MetaClientInfo) + `:` + clientInfo(gatewayVersion) + `}}`)
 }
 
 // keepParams keeps the client's params as received, except that client
@@ -277,9 +282,12 @@ func keepParams(cc *pipeline.CallContext, params json.RawMessage, obj mcp.Object
 
 // newestLegacyVersion returns the newest version for initialize.
 // mcp.LatestVersion is a modern one.
-func newestLegacyVersion() string {
+func newestLegacyVersion() string { return newestVersion(mcp.EraLegacy) }
+
+// newestVersion returns the newest supported version of an era.
+func newestVersion(era mcp.Era) string {
 	for _, v := range mcp.Versions() {
-		if v.Supported && v.Era == mcp.EraLegacy {
+		if v.Supported && v.Era == era {
 			return v.Version
 		}
 	}

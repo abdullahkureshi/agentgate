@@ -43,8 +43,8 @@ func (d *decoder) resultType() ResultType {
 }
 
 // resultMembers lists the members that the server results of the supported MCP
-// revisions define, except resultType and _meta, which every result has.
-// The source is the JSON Schema of each revision.
+// revisions define, except resultType and _meta, which every result has, and
+// those in commonMembers. The source is the JSON Schema of each revision.
 var resultMembers = [...]string{
 	"protocolVersion", "serverInfo", // initialize
 	"supportedVersions",            // server/discover
@@ -53,11 +53,20 @@ var resultMembers = [...]string{
 	"ttlMs", "cacheScope", // cacheable results
 	"content", "structuredContent", "isError", // tools/call
 	"inputRequests", "requestState", // input_required
-	"description", "messages", // prompts/get
-	"contents",   // resources/read
-	"completion", // completion/complete
-	// Tasks (2025-11-25).
-	"task", "tasks", "taskId", "status", "statusMessage", "createdAt", "lastUpdatedAt", "ttl", "pollInterval",
+	"messages",                // prompts/get
+	"contents",                // resources/read
+	"completion",              // completion/complete
+	"task", "tasks", "taskId", // tasks (2025-11-25)
+	"toolResult", // tools/call of MCP 2024-10-07; some clients still read it
+}
+
+// commonMembers are the other members of prompts/get and of tasks. Their names
+// are common words, which servers also add to their own results as extensions,
+// for example "status" beside "content". They hold no content that a peer would
+// use without one of the members above, so they are refused only in an
+// input_required result, which no peer should take for anything else.
+var commonMembers = [...]string{
+	"description", "status", "statusMessage", "createdAt", "lastUpdatedAt", "ttl", "pollInterval",
 }
 
 // rejectOtherResults fails when the result holds a member, in any spelling,
@@ -67,9 +76,14 @@ var resultMembers = [...]string{
 // ignores resultType, and others go by the members they find. Without this
 // check a server could send an input_required result with a content member that
 // no view exposes and such a client shows to the model. Members that no
-// result defines are extensions and stay legal.
-func (d *decoder) rejectOtherResults(own ...string) {
-	for _, key := range resultMembers {
+// result defines are extensions and stay legal, and so are commonMembers in a
+// complete result.
+func (d *decoder) rejectOtherResults(rt ResultType, own ...string) {
+	foreign := resultMembers[:]
+	if rt != ResultComplete {
+		foreign = slices.Concat(foreign, commonMembers[:])
+	}
+	for _, key := range foreign {
 		if slices.Contains(own, key) {
 			continue
 		}
@@ -226,7 +240,7 @@ func DecodeInitializeResult(raw []byte) (*InitializeResult, error) {
 	r.serverInfo, _ = d.implementation("serverInfo", true)
 	r.instructions, r.hasInstructions = d.str("instructions", false, wantString)
 	r.meta = d.meta()
-	d.rejectOtherResults("protocolVersion", "capabilities", "serverInfo", "instructions")
+	d.rejectOtherResults(r.resultType, "protocolVersion", "capabilities", "serverInfo", "instructions")
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -324,7 +338,7 @@ func DecodeDiscoverResult(raw []byte) (*DiscoverResult, error) {
 	r.cache = d.cache(true)
 	r.instructions, r.hasInstructions = d.str("instructions", false, wantString)
 	r.meta = d.meta()
-	d.rejectOtherResults("supportedVersions", "capabilities", "instructions", "ttlMs", "cacheScope")
+	d.rejectOtherResults(r.resultType, "supportedVersions", "capabilities", "instructions", "ttlMs", "cacheScope")
 	if d.err != nil {
 		return nil, d.err
 	}

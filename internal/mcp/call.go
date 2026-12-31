@@ -135,7 +135,7 @@ func DecodeCallToolResult(raw []byte) (*CallToolResult, error) {
 		r.isError = *b
 	}
 	r.meta = d.meta()
-	d.rejectOtherResults("content", "structuredContent", "isError")
+	d.rejectOtherResults(r.resultType, "content", "structuredContent", "isError")
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -333,7 +333,7 @@ func DecodeInputRequiredResult(raw []byte) (*InputRequiredResult, error) {
 		d.fail("inputRequests", wantPresent)
 	}
 	r.meta = d.meta()
-	d.rejectOtherResults("inputRequests", "requestState")
+	d.rejectOtherResults(ResultInputRequired, "inputRequests", "requestState")
 	if d.err != nil {
 		return nil, d.err
 	}
