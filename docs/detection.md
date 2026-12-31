@@ -79,7 +79,7 @@ A masked payload is scanned again before it is sent on, because a short mask can
 
 A text can be made so that a scan of it takes seconds. All scans of one call therefore share one limit, `timeout_ms`: the arguments, the result and what is scanned again after masking. The time a scan waits for others counts too. When the limit is reached, the call is denied with `detect.timeout`. Neither `action: allow` nor `fail_open` changes that, because whoever writes the text could cause it. In shadow mode the call continues, as after every other check. A scan ends about 0.1 s after its limit at most.
 
-One gateway process runs fewer scans at once than Go has processors, and at least one, so slow texts do not take the whole machine. Payloads of 64 KiB or more leave one of these places free for smaller ones. Even so, somebody who can send many slow payloads can make other calls slower, or have them denied with `detect.timeout`, above all on a machine with one or two processors. Each `agentgate stdio` counts for itself.
+One gateway process runs fewer scans at once than Go has processors, and at least one, so slow texts do not take the whole machine. Payloads of 64 KiB or more leave one of these places free for smaller ones, but harmless ones of that size wait behind the slow ones. Even so, somebody who can send many slow payloads can make other calls slower, or have them denied with `detect.timeout`, above all on a machine with one or two processors. Each `agentgate stdio` counts for itself.
 
 Harmless payloads of nearly 1 MiB need 10 to 30 ms on a laptop. Raise the limit only when `detect.timeout` shows up for harmless calls on a slow machine. When an MCP server has already run the tool, a denied result does not undo what it did.
 

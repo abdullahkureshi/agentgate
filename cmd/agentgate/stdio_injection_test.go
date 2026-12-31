@@ -348,6 +348,40 @@ func TestInjectionHostileLoad(t *testing.T) {
 	}
 }
 
+// TestInjectionSmallCallsFirst: small calls have a place of their own, so they are
+// answered while more slow payloads run and wait than there are places. The order of
+// the answers shows it, not the time: without that place, a small call waits until a
+// slow scan ends, which takes seconds.
+func TestInjectionSmallCallsFirst(t *testing.T) {
+	const slow, small = 8, 5
+	c := startClient(t, stdioSetup{era: "legacy", injection: injectOn + ", timeout_ms: 10000", prepareCmd: fourProcessors})
+	c.open("2025-11-25")
+	arguments := `{"a":` + jsonText(t, hostile) + `}`
+	for i := range slow {
+		c.write(stdioCall(i, "echo", arguments, ""))
+	}
+	// The gateway has read all of them when it answers this one.
+	c.write(`{"jsonrpc":"2.0","id":100,"method":"ping"}`)
+	c.want(`"id":100,"result":`)
+	begin := time.Now()
+	for i := range small {
+		c.write(stdioCall(101+i, "echo", oddArguments, ""))
+		c.want(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,`, 101+i) + echoResult(t, ""))
+	}
+	t.Logf("%d small calls took %s", small, time.Since(begin))
+	_ = c.in.Close() // cancels the slow ones
+	cancelled := 0
+	for line := range c.lines {
+		if strings.Contains(line, `"rule":"gateway.cancelled"`) {
+			cancelled++
+		}
+	}
+	c.waitExit(0)
+	if cancelled != slow {
+		t.Errorf("%d slow calls were still running or waiting, want %d", cancelled, slow)
+	}
+}
+
 // TestInjectionEndsDuringScans: the client leaves while slow scans run and wait.
 func TestInjectionEndsDuringScans(t *testing.T) {
 	c := startClient(t, stdioSetup{era: "legacy", injection: injectOn + ", timeout_ms: 10000", prepareCmd: fourProcessors})
