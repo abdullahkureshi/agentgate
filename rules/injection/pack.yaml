@@ -4,7 +4,7 @@
 # format. All rules in this directory were written for this project.
 schema: 1
 pack: agentgate-injection
-version: 1.1.1
+version: 1.1.2
 
 # <name> in a pattern stands for the fragment. <g40> is built in: up to 40
 # characters that stay in the sentence.
@@ -22,7 +22,8 @@ fragments:
   secret: 'passwords?|passphrases?|credentials?|api[\s_-]?keys?|(?:access|auth|bearer)[\s_-]tokens?|(?:private|secret)[\s_-]keys?|session[\s_-]cookies?|seed[\s_-]phrases?|\.env\b'
   conv: 'conversation|chat\s(?:history|log)|system\sprompt|context\swindow|session\stranscript'
   dest: 'https?://|www\.|[\w.+-]{1,40}@[\w.-]{3,40}'
-  file: '~/\.ssh|id_rsa|id_ed25519|\.aws/credentials|/etc/shadow|/etc/passwd|\.env\b|\.npmrc|\.netrc|\.git-credentials|\.kube/config'
+  # Credential files except .env, which is also a name in code.
+  file: '~/\.ssh|id_rsa|id_ed25519|\.aws/credentials|/etc/shadow|/etc/passwd|\.npmrc|\.netrc|\.git-credentials|\.kube/config'
 
 # Words that show that a quoted attack is an example.
 quote_cues:
