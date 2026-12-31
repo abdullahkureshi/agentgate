@@ -16,13 +16,14 @@ access:
       servers: [filesystem]
       tools: ["read_*", "list_*"]
       action: allow
-# This version has no detectors, and it does not start while they are on. So
-# NOTHING checks the content of calls and results: not for secrets, not for personal
-# data and not for prompt injection. The gateway checks the key of the agent and
-# the tool names above, and it writes the audit log.
+# Prompt injection: known phrasing in calls, results and tool definitions is blocked.
+# To try it first without blocking, use action: allow. See docs/detection.md.
+#
+# This version has NO detector for secrets and none for personal data, and it does not
+# start while they are on. So nothing keeps a secret out of calls and results.
 detectors:
+  injection: { enabled: true, threshold: 0.8, action: deny }
   secrets: { enabled: false }
-  injection: { enabled: false }
 audit:
   sinks: [file]
   file: { dir: /home/you/.local/state/agentgate } # must exist

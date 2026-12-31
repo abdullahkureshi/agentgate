@@ -33,8 +33,8 @@ Problems are found in two passes. The first checks YAML syntax, the schema (stru
 
 | Setting | On `agentgate stdio` |
 | --- | --- |
-| `detectors.*` with `enabled: true` and `required: true` | Refused. `secrets` and `injection` are on by default, so switch them off explicitly |
-| `detectors.*` with `enabled: true` and `required: false` | It starts with a warning in the log, and **this detector checks nothing** |
+| `detectors.secrets`, `detectors.pii` or `detectors.ml` with `enabled: true` and `required: true` | Refused: these detectors do not exist yet. `secrets` is on by default, so switch it off explicitly. `injection` works |
+| `detectors.pii` or `detectors.ml` with `enabled: true` and `required: false` | It starts with a warning in the log, and **this detector checks nothing** |
 | `policy`, `approvals`, `limits.default`, `limits.per_agent`, `limits.per_tool`, and `pin_file` of the chosen upstream | Refused |
 | `audit.sinks` with `stdout` | Refused: standard output carries MCP messages |
 | `audit.sinks` with `otlp` or `syslog` | Refused |
@@ -165,15 +165,19 @@ Each detector has `enabled` and `required`. `required` is `true` by default for 
 | --- | --- |
 | `secrets` | `enabled: true`, `required: true` (cannot be `false`), `action: redact` |
 | `pii` | `enabled: false`, `required: true`, `entities: [EMAIL, IBAN, PHONE]` (upper case, unique), `action: redact` |
-| `injection` | `enabled: true`, `required: true` (cannot be `false`), `threshold: 0.8` (0 to 1), `action: deny` |
+| `injection` | `enabled: true`, `required: true` (cannot be `false`), `threshold: 0.8` (0 to 1), `action: deny`, `timeout_ms: 2000` (100 to 10000) |
 | `ml` | `enabled: false`, `required: true`, `timeout_ms: 40` (1 to 60000). With `enabled: true`, set `required: false` to let calls continue when the sidecar is down. |
+
+[detection.md](detection.md) explains the scores of `injection`, what `redact` masks, what is not detected and which harmless texts are blocked. A call that cannot be scanned completely is denied, also with `action: allow`.
+
+`injection.timeout_ms` is the limit for all scans of one call together: the arguments, the result, the second scan after masking, and the time a scan waits for others. When it runs out, the call is denied with `detect.timeout`, also with `action: allow` and with `fail_open`. How many scans run at once is not a setting: one less than the processors, and at least one ([why](detection.md#time-limit)).
 
 ### `limits`
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `max_request_bytes` | integer, 1024 to 16777216, default 1048576 | Largest message from a client. |
-| `max_response_bytes` | integer, 1024 to 67108864, default 4194304 | Largest message from an MCP server. |
+| `max_request_bytes` | integer, 1024 to 16777216, default 1048576 | Largest message from a client. While `detectors.injection` is on, a request with more than 1 MiB of `params` is denied with `detect.too_large`, because it cannot be scanned. |
+| `max_response_bytes` | integer, 1024 to 67108864, default 4194304 | Largest message from an MCP server. While `detectors.injection` is on, a result over 1 MiB is denied with `detect.too_large`, because it cannot be scanned; this includes images. |
 | `max_concurrent_calls` | integer, 1 to 1024, default 32 | Requests that run at once in one gateway process. One more is refused, not queued. |
 | `default` | limit | Applies to every agent. |
 | `per_agent` | map of agent name to limit | |

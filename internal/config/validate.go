@@ -346,6 +346,9 @@ func validateDetectors(d *Detectors, errs *errorList) {
 	if t := d.Injection.Threshold; t < 0 || t > 1 {
 		errs.add([]string{"detectors", "injection", "threshold"}, "must be from 0 to 1")
 	}
+	if t := d.Injection.Timeout(); t < MinInjectionTimeout || t > MaxInjectionTimeout {
+		errs.add([]string{"detectors", "injection", "timeout_ms"}, fmt.Sprintf("must be from %d to %d", MinInjectionTimeout.Milliseconds(), MaxInjectionTimeout.Milliseconds()))
+	}
 	for _, a := range []struct {
 		name   string
 		action Action

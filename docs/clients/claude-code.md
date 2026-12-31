@@ -1,8 +1,8 @@
 # Claude Code
 
-Claude Code starts `agentgate stdio` in place of an MCP server, and AgentGate starts the real server. Every call between them goes through the gateway: it checks the key of the agent and the [access rules](../agents-and-access.md), and writes an [audit event](../audit.md).
+Claude Code starts `agentgate stdio` in place of an MCP server, and AgentGate starts the real server. Every call between them goes through the gateway: it checks the key of the agent and the [access rules](../agents-and-access.md), looks for [prompt injection](../detection.md) in arguments, results, tool definitions and server instructions, and writes an [audit event](../audit.md).
 
-> **What is not checked yet.** This version has no detectors. Nobody looks for secrets, personal data or prompt injection in calls and results. A configuration that has such a detector switched on does not start, unless the detector is marked as optional.
+> **What is not checked yet.** This version has no detectors for secrets and personal data and no ML classifier. A token in a result reaches the agent, and a token in an argument reaches the MCP server. A configuration that has such a detector switched on does not start, unless the detector is marked as optional. The prompt injection rules find known phrasing and [miss paraphrases](../detection.md#what-is-not-detected).
 
 Only MCP servers on stdio work today, not servers with a URL.
 
@@ -102,6 +102,10 @@ Run the command from `.mcp.json` in a terminal, with `AGENTGATE_KEY` set. The re
 | `in use by another process` | Two gateways write to one `audit.file.path`. Use `audit.file.dir` |
 | Every call is refused with `identity.unauthenticated` | The hash in `gateway.yaml` does not belong to this key |
 | A call is refused with `tools.unlisted` | No access rule allows this tool |
+| A call is refused with a rule that starts with `inj-` | Its content looks like prompt injection. If it is harmless, see [known false positives](../detection.md#known-false-positives); `mode: shadow` or `action: allow` only records |
+| No tools, and the error names the tool definitions and a rule `inj-...` | A definition of the MCP server looks like an attack. Check the server before you change a setting |
+| A call is refused with `detect.too_large` | The content is over a limit of the scanner, for example arguments or a result over 1 MiB |
+| A call is refused with `detect.timeout` | The scan took longer than `detectors.injection.timeout_ms` |
 | A call is refused with `gateway.too_many_calls` | More than `limits.max_concurrent_calls` run at once |
 
 Exit codes: 0 when the client or a signal ended the gateway, 2 when the command line, the key or the configuration has to be changed, 1 for everything else.

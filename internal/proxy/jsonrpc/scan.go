@@ -152,6 +152,10 @@ func (s *scanner) str(i int) (int, bool) {
 			return i + 1, esc
 		case c == '\\':
 			esc = true
+			if i+1 < len(b) && shortEscape[b[i+1]] { // JSON inside a string is full of them
+				i += 2
+				continue
+			}
 			n := s.escape(i)
 			if n < 0 {
 				return -1, esc
@@ -179,6 +183,9 @@ var plainByte = func() (t [256]bool) {
 	}
 	return t
 }()
+
+// shortEscape marks the bytes that follow the backslash of a two-byte escape.
+var shortEscape = [256]bool{'"': true, '\\': true, '/': true, 'b': true, 'f': true, 'n': true, 'r': true, 't': true}
 
 // escape validates the escape sequence at the backslash b[i] and returns the
 // index after it, or -1. A high surrogate must be followed directly by an

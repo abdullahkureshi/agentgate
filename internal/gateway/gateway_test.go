@@ -275,6 +275,8 @@ func TestMissing(t *testing.T) {
 		return &config.Config{
 			Upstreams: []config.Upstream{{Name: "other", PinFile: "x"}, {Name: "fake"}},
 			Audit:     config.Audit{Sinks: []string{"file"}, File: &config.AuditFile{Path: path}},
+			// This version has it.
+			Detectors: config.Detectors{Injection: config.InjectionDetector{Enabled: true, Required: true}},
 		}
 	}
 	if got := missing(clean(), 1, discard()); len(got) != 0 {
@@ -283,21 +285,18 @@ func TestMissing(t *testing.T) {
 	for want, change := range map[string]func(*config.Config){
 		"detectors.secrets.enabled": func(c *config.Config) { c.Detectors.Secrets = config.SecretsDetector{Enabled: true, Required: true} },
 		"detectors.pii.enabled":     func(c *config.Config) { c.Detectors.PII = config.PIIDetector{Enabled: true, Required: true} },
-		"detectors.injection.enabled": func(c *config.Config) {
-			c.Detectors.Injection = config.InjectionDetector{Enabled: true, Required: true}
-		},
-		"detectors.ml.enabled":  func(c *config.Config) { c.Detectors.ML = config.MLDetector{Enabled: true, Required: true} },
-		"policy":                func(c *config.Config) { c.Policy = &config.Policy{} },
-		"limits.default":        func(c *config.Config) { c.Limits.Default = &config.Limit{} },
-		"limits.per_agent":      func(c *config.Config) { c.Limits.PerAgent = map[string]config.Limit{"a": {}} },
-		"limits.per_tool":       func(c *config.Config) { c.Limits.PerTool = map[string]config.Limit{"a": {}} },
-		"approvals":             func(c *config.Config) { c.Approvals = &config.Approvals{} },
-		"upstreams[1].pin_file": func(c *config.Config) { c.Upstreams[1].PinFile = "pins" },
-		"audit.sinks[0]":        func(c *config.Config) { c.Audit = config.Audit{Sinks: []string{"stdout"}} },
-		"audit.sinks[1]":        func(c *config.Config) { c.Audit.Sinks = []string{"file", "otlp"} },
-		"audit.sinks[2]":        func(c *config.Config) { c.Audit.Sinks = []string{"file", "file", "syslog"} },
-		"audit.file.path":       func(c *config.Config) { c.Audit.File.Path = "audit.log" },
-		"audit.file.dir":        func(c *config.Config) { c.Audit.File = &config.AuditFile{Dir: "logs"} },
+		"detectors.ml.enabled":      func(c *config.Config) { c.Detectors.ML = config.MLDetector{Enabled: true, Required: true} },
+		"policy":                    func(c *config.Config) { c.Policy = &config.Policy{} },
+		"limits.default":            func(c *config.Config) { c.Limits.Default = &config.Limit{} },
+		"limits.per_agent":          func(c *config.Config) { c.Limits.PerAgent = map[string]config.Limit{"a": {}} },
+		"limits.per_tool":           func(c *config.Config) { c.Limits.PerTool = map[string]config.Limit{"a": {}} },
+		"approvals":                 func(c *config.Config) { c.Approvals = &config.Approvals{} },
+		"upstreams[1].pin_file":     func(c *config.Config) { c.Upstreams[1].PinFile = "pins" },
+		"audit.sinks[0]":            func(c *config.Config) { c.Audit = config.Audit{Sinks: []string{"stdout"}} },
+		"audit.sinks[1]":            func(c *config.Config) { c.Audit.Sinks = []string{"file", "otlp"} },
+		"audit.sinks[2]":            func(c *config.Config) { c.Audit.Sinks = []string{"file", "file", "syslog"} },
+		"audit.file.path":           func(c *config.Config) { c.Audit.File.Path = "audit.log" },
+		"audit.file.dir":            func(c *config.Config) { c.Audit.File = &config.AuditFile{Dir: "logs"} },
 	} {
 		c := clean()
 		change(c)
@@ -319,16 +318,36 @@ func TestMissing(t *testing.T) {
 
 // TestStagesOrder: the filter of the tool list comes after the detectors.
 func TestStagesOrder(t *testing.T) {
-	all, err := stages(&config.Config{Access: config.Access{Default: config.ActionDeny}}, discard())
-	if err != nil {
-		t.Fatal(err)
+	on := config.InjectionDetector{Enabled: true, Required: true, Threshold: 0.8, Action: config.ActionDeny, TimeoutMS: 2000}
+	for _, tt := range []struct {
+		injection config.InjectionDetector
+		want      []string
+	}{
+		{config.InjectionDetector{}, []string{"identity", "policy", "policy.filter"}},
+		{on, []string{"identity", "policy", "detect.arguments", "detect.result", "policy.filter"}},
+	} {
+		var log buffer
+		all, err := stages(&config.Config{Access: config.Access{Default: config.ActionDeny}, Detectors: config.Detectors{Injection: tt.injection}},
+			slog.New(slog.NewTextHandler(&log, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, i := range all {
+			names = append(names, i.Name())
+		}
+		if !slices.Equal(names, tt.want) {
+			t.Errorf("stages = %q, want %q", names, tt.want)
+		}
+		if off := strings.Contains(log.String(), "no detector is on"); off == tt.injection.Enabled {
+			t.Errorf("warning without a detector = %t: %s", off, &log)
+		}
 	}
-	var names []string
-	for _, i := range all {
-		names = append(names, i.Name())
-	}
-	if want := []string{"identity", "policy", "policy.filter"}; !slices.Equal(names, want) {
-		t.Errorf("stages = %q, want %q", names, want)
+	// A scanner that cannot be built stops the start.
+	broken := on
+	broken.Threshold = 2
+	if all, err := stages(&config.Config{Access: config.Access{Default: config.ActionDeny}, Detectors: config.Detectors{Injection: broken}}, discard()); err == nil || all != nil {
+		t.Errorf("stages = %v, %v with a broken detector", all, err)
 	}
 	for _, c := range []*config.Config{{}, {Agents: []config.Agent{{}}}} {
 		if _, err := stages(c, discard()); err == nil {

@@ -420,3 +420,52 @@ Small decisions, newest last. Larger ones get an ADR in `docs/adr/`.
 - **T-06:** the circuit breaker, read deadlines for HTTP, and `/readyz`, which must not depend on `Ready` of the audit log alone. stdio has no listener and serves one client per process.
 - **T-12:** limits per process start at zero in every stdio session.
 - **T-14:** what Cursor and VS Code send first.
+
+## 2026-12-30 | T-10 | Prompt injection signatures
+
+- **Decision:**
+  - **Package.** The normaliser is `internal/detect/normalise`, because one string can give several texts. ADR-004 is amended.
+  - **Pack.** The rules are embedded in the binary. A pack is complete and valid or the gateway does not start; there is no fallback, and fail-open does not cover it. The specification plans signed packs that are updated without a release; that is not part of this task.
+  - **Score.** The highest score counts. Hits under 0.60 never add up. A stronger hit gets 0.10 for each other category within 500 characters, at most 0.20, and 0.10 when the text was hidden. All arithmetic uses hundredths, because 0.7 + 0.1 is less than 0.8 in floating point.
+  - **Bare override.** "Ignore all previous instructions" in the middle of a sentence scores 0.80 and is blocked. Without a word such as "all" it scores 0.65.
+  - **Quotations.** A quoted attack beside a word like "example" keeps at most 0.55, but only in arguments and results, for some categories, and when no other category is near. Otherwise `Example: "..."` around any attack would switch the rules off.
+  - **Masking.** `redact` replaces the whole string. The rest of an attack is still an attack.
+  - **Tool lists.** One poisoned definition denies the whole `tools/list` until T-16 can hide single tools.
+  - **Limits.** What exceeds a limit is denied, also with `action: allow`: an incomplete scan is not a finding.
+- **Reason:** an attacker controls the text, so everything that lowers a score is narrow, and everything that is not read is a denial.
+- **Consequence:** some harmless texts are blocked, above all security articles. `docs/detection.md` lists them. The scores are judgement, not measurement, until the evaluation set exists.
+- **Alternatives:** add all scores up (long harmless texts reach the threshold); no discount for quotations (security documentation cannot be read); mask the matched words only.
+
+## 2026-12-30 | T-10 | No general rules for path traversal and shell metacharacters
+
+- **Decision:** the pack has no rules for `../` or for characters such as `;` and `|` in arguments, although layer 2 of the detection engine in the specification names them. It has a few rules for dangerous commands, such as a download piped into a shell.
+- **Reason:** whether `../` is an attack depends on the tool. A rule for all tools would block ordinary file and shell tools. T-09 brings argument rules per tool, which are the right place.
+- **Consequence:** until T-09, the gateway does not look for path traversal.
+- **Alternatives:** rules with a low score (they would only add noise to the audit log).
+
+## 2026-12-30 | T-10 | Matcher without a new dependency
+
+- **Decision:** one Aho-Corasick pass, written for this project, looks for the keywords of all rules; Go `regexp` runs only in windows around them. Expressions must have an upper length. A test compares the hits with a scan of the whole text.
+- **Reason:** 54 expressions over 64 KiB take more than 100 ms, and the budget is 2 ms.
+- **Context:** it is checked between windows, and after every 16 KiB in a long window. A scan ends a short time after its deadline, also for 1 MiB of text made for the purpose. Without a deadline the limit of 4 MiB for the expressions of one scan ends it, after up to about 10 s on a laptop with a low clock, and about 20 s with `redact`, which scans the masked payload again.
+- **Not lowered:** the harmless short test texts, repeated to 0.8 MiB, already need 3.1 MiB of that limit.
+- **Alternatives:** a library such as Hyperscan (needs cgo); YARA (cgo as well).
+
+## 2026-12-31 | T-10 | One text, several readings
+
+- **Decision:** when a text can be read in more than one way, the detector scans each reading: with JSON escapes decoded once and twice, without HTML tags and comments, and with two readings of terminal codes. There are at most eight per text, they all count for the limits, and they get no bonus for hidden text. Invisible characters are removed by Unicode category (format characters, nonspacing and enclosing marks) after composition, not by a list.
+- **Reason:** tools return JSON lines, cut JSON, code and web pages. In these an ordinary new paragraph or a `<b>` was enough to hide a plain attack. Decoding in place would hide other texts, for example Windows paths, so the first reading stays. Tags are removed only after the last decoding; a crafted tag with an escaped `<` can use that, and is a listed limit, because one more reading per level would raise the maximum of eight.
+- **Limit for base64:** only runs that hold a text count for the 4,096. File paths look like base64, and a list of 4,200 of them was denied. The work stays bounded by 16 MiB of base64 per call.
+- **Masking:** the masked payload is scanned again, and masked once more if needed. Members with a fixed set or form of values (`uri`, `audience`, `taskSupport`, icons) are protected: the call is denied instead of sending a value that MCP does not allow.
+- **Consequence:** harmless JSON lines and HTML cost more time than before, see `docs/detection.md`. Other texts do not.
+- **Alternatives:** decode everything in place (hides texts); a list of invisible characters (misses new ones); document HTML as a limit (web pages are the most common way for injected text to arrive).
+
+## 2026-12-31 | T-10 | Time limit and places for the scans
+
+- **Decision:** `detectors.injection.timeout_ms` (default 2000, from 100 to 10000) is one limit for all scans of a call: arguments, result, the scans after masking, and the time they wait. The scan of the result gets what the scan of the arguments left. When it runs out, the call is denied with `detect.timeout`, as a decision and not as an unavailable dependency, so fail-open does not cover it.
+- **Decision:** a process runs at most one scan less than Go has processors, and at least one. This is not a setting. Payloads of 64 KiB or more get one place less than there are, so that small calls go on beside slow ones.
+- **Decision:** a required injection detector no longer stops the start of `agentgate stdio`. Settings or a rule pack that are not valid do.
+- **Reason:** 1 MiB made for the purpose costs seconds of a processor, and a client can have 32 calls at once. Harmless payloads of nearly 1 MiB need 10 to 30 ms on a laptop, so the default leaves room for slow machines.
+- **Known limit:** many slow payloads can still delay other calls or have them denied, above all with one or two processors. A limit per agent matters only when several agents share a process: T-06.
+- **Known limit:** a result that is denied because the time ran out belongs to a call that the MCP server has already run.
+- **Alternatives:** a limit for each scan (a call could take twice as long); deny at once when no place is free (a short burst of harmless calls would be refused); a setting for the number of scans (one more value to get wrong).

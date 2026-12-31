@@ -95,6 +95,26 @@ linters:
               desc: stage packages do not import transports
             - pkg: github.com/abdullahkureshi/agentgate/internal/gateway
               desc: only cmd/agentgate imports the gateway
+        # The parts of detect that know nothing about calls or the configuration.
+        detect-normalise:
+          list-mode: lax
+          files:
+            - "**/internal/detect/normalise/**"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/detect/normalise
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal
+              desc: detect/normalise imports nothing from internal
+        detect-signature:
+          list-mode: lax
+          files:
+            - "**/internal/detect/signature/**"
+            - "!$test"
+          allow:
+            - github.com/abdullahkureshi/agentgate/internal/detect/normalise
+          deny:
+            - pkg: github.com/abdullahkureshi/agentgate/internal
+              desc: detect/signature imports only detect/normalise from internal
         identity:
           list-mode: lax
           files:

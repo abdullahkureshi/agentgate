@@ -223,7 +223,13 @@
             "enabled": { "type": "boolean" },
             "required": { "type": "boolean" },
             "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
-            "action": { "$ref": "#/$defs/action" }
+            "action": { "$ref": "#/$defs/action" },
+            "timeout_ms": {
+              "description": "Limit for all scans of one call together, with the time they wait for each other. A call that needs longer is denied, also with fail_open. Default 2000.",
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 10000
+            }
           }
         },
         "ml": {

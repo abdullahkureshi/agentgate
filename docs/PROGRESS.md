@@ -10,3 +10,4 @@ One line per finished task: `YYYY-MM-DD | T-xx | DONE | <PR link> | <one-line su
 2026-12-24 | T-08 | DONE | https://github.com/abdullahkureshi/agentgate/pull/6 | Static agent keys and tool allow/deny rules
 2026-12-25 | T-07 | DONE | https://github.com/abdullahkureshi/agentgate/pull/7 | Hash-chained audit log and agentgate audit verify
 2026-12-31 | T-05 | DONE | https://github.com/abdullahkureshi/agentgate/pull/8 | Stdio gateway: agentgate stdio
+2027-01-01 | T-10 | DONE | https://github.com/abdullahkureshi/agentgate/pull/10 | Prompt injection detection with 54 rules

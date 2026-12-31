@@ -144,7 +144,7 @@ It has only these members. The first call has `seq` 2.
 | `risk_score` | Highest risk score of the call, 0 to 1. |
 | `latency_ms` | Time in the gateway, at the MCP server, and waiting for approval (`approval`, when not 0). |
 | `upstream_code` | JSON-RPC error code of the MCP server. |
-| `mitre_atlas` | MITRE ATLAS techniques: `AML.T0051` for the label `prompt_injection`. |
+| `mitre_atlas` | MITRE ATLAS techniques: `AML.T0051` when a finding has the label `prompt_injection` or `prompt_injection.<category>`. |
 | `truncated` | Names of members that were cut because they were too long. |
 
 **Never in an event:** arguments, results, credentials, text of an MCP server, error text of a detector, and the text or place of a match. The place would name members of the arguments. There is no setting that adds payloads: `audit.log_payloads: true` is refused.

@@ -45,6 +45,9 @@ func TestExampleStarts(t *testing.T) {
 	if err := wait(t, done); err != nil {
 		t.Errorf("RunStdio = %v", err)
 	}
+	if !strings.Contains(s.stderr.String(), "prompt injection detection is on") {
+		t.Errorf("the example does not look for prompt injection:\n%s", s.stderr)
+	}
 }
 
 func readFile(t *testing.T, path string) string {
