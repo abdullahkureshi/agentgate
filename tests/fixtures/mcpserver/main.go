@@ -319,8 +319,17 @@ func (s *server) call(m message) {
 
 // reply takes the answers to the requests of ask-client.
 func (s *server) reply(m message) {
-	s.replies = append(s.replies, fmt.Sprintf("%s result=%s error=%s", m.ID, m.Result, m.Error))
+	s.replies = append(s.replies, fmt.Sprintf("%s result=%s error=%s", m.ID, orNull(m.Result), orNull(m.Error)))
 	if s.asked != nil && len(s.replies) == 2 {
 		s.result(s.asked, "{"+textResult(strings.Join(s.replies, "; "))+"}")
 	}
+}
+
+// orNull returns null for a missing member. Without it, the text depends on the
+// Go version: 1.27 prints an empty json.RawMessage as null, 1.26 as nothing.
+func orNull(m json.RawMessage) string {
+	if len(m) == 0 {
+		return "null"
+	}
+	return string(m)
 }
